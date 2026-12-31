@@ -918,15 +918,17 @@ class TestTheActivationEstimateCarriesItsSpread:
 
 
 class TestTheLapicqueIntervalSaysWhereItUnderCovers:
-    """Ledger 170 (Phase 6 review R1), C7.0a. The Lapicque CI comes from curve_fit's local
-    covariance and under-covers on weakly informative designs (0.82 at 20 % noise with
-    widths 50-200 us, 0.85 with 400-3200 us only, 0.90 at 10 %), while the docstring
-    quoted Weiss's 94 % for the result generally."""
+    """Ledger 170 (Phase 6 review R1), C7.0a, updated for ledger 197. The Lapicque CI
+    comes from curve_fit's local covariance and under-covers on weakly informative
+    designs, while the docstring originally quoted Weiss's 94 % for the result generally.
+    Ledger 197 replaced ledger 170's stale unweighted 0.82/0.85/0.90 prose with direct
+    references to the weighted log-interval validation table (0.69-1.00 for width span
+    >= 8x, caveated below 8x)."""
 
     def test_the_docstring_scopes_the_figures(self):
         doc = " ".join(f"{sd.StrengthDurationFit.__doc__} {sd.fit_lapicque.__doc__}".split())
         assert "Weiss" in doc and "94 %" in doc
-        assert "Lapicque" in doc and "0.82" in doc and "0.85" in doc and "under-cover" in doc
+        assert "Lapicque" in doc and "0.69-1.00" in doc and "8x" in doc and "under-cover" in doc
 
     def test_a_lapicque_fit_says_so_in_describe(self):
         widths = np.array([50.0, 100.0, 200.0, 400.0, 800.0])

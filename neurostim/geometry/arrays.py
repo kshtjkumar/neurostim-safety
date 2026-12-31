@@ -1,9 +1,12 @@
 """Multi-site electrode arrays.
 
 An array is a named collection of :class:`~neurostim.geometry.base.Electrode` sites at
-known positions. Positions matter for two things this package models: superposition of
-the point-source potential field, and the caution that simultaneous stimulation on
-neighbouring sites does not simply share charge in proportion to area.
+known positions. Positions are used by :mod:`neurostim.models.field` to compute
+point-source potential superposition across sites. Multi-site simultaneous stimulation
+safety assessment is **not** modelled by this package: every safety check in
+:mod:`neurostim.safety` evaluates a single site, and simultaneous stimulation on
+neighbouring sites does not share charge or relax damage thresholds in proportion to
+summed area (ledger 22).
 """
 
 from __future__ import annotations
@@ -11,7 +14,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from .base import Electrode
+from .base import Electrode, _coerce_float
 
 
 @dataclass(frozen=True)
@@ -25,7 +28,9 @@ class ArraySite:
     label: str = ""
 
     def __post_init__(self) -> None:
-        for name, value in (("x_um", self.x_um), ("y_um", self.y_um), ("z_um", self.z_um)):
+        for name in ("x_um", "y_um", "z_um"):
+            value = _coerce_float(name, getattr(self, name))
+            object.__setattr__(self, name, value)
             if not math.isfinite(value):
                 raise ValueError(f"site position {name} must be finite, got {value!r}")
 
@@ -72,7 +77,15 @@ class ElectrodeArray:
 
     @property
     def total_area_cm2(self) -> float:
-        """Summed geometric area of every site."""
+        """Summed geometric area of every site.
+
+        .. warning::
+            Do **not** pass ``total_area_cm2`` to single-site safety checks (Shannon,
+            charge injection, current density, or water window). Simultaneous stimulation
+            across neighbouring sites does not share charge or relax damage thresholds in
+            proportion to summed area; multi-site safety assessment is not modelled by
+            this package.
+        """
         return sum(s.electrode.area_cm2 for s in self.sites)
 
     @property

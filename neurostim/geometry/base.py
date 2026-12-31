@@ -19,6 +19,7 @@ area computed here is conservative for smooth electrodes and wrong for porous on
 from __future__ import annotations
 
 import math
+import numbers
 from abc import ABC, abstractmethod
 from typing import ClassVar, Literal
 
@@ -168,6 +169,24 @@ class Electrode(ABC):
             f"area {self.area_cm2:.4g} cm^2, "
             f"R_access {self.access_resistance_ohm():.0f} ohm ({exact})"
         )
+
+
+def _coerce_float(name: str, value: object) -> float:
+    """Coerce a real numeric scalar (including NumPy scalars) to builtin ``float``.
+
+    Rejects booleans (``bool`` and ``numpy.bool_``) and non-real values so NumPy scalars
+    never leak into dataclass fields, JSON serialisation or ``Decimal`` formatting
+    (ledger 198).
+    """
+    if isinstance(value, bool) or (
+        type(value).__module__ == "numpy" and type(value).__name__ in ("bool", "bool_")
+    ):
+        raise TypeError(f"{name} must be a real number, not bool ({value!r})")
+    if isinstance(value, numbers.Real):
+        return float(value)
+    raise TypeError(
+        f"{name} must be a real number, got {type(value).__name__} ({value!r})"
+    )
 
 
 def _check_positive(name: str, value: float) -> None:

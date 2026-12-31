@@ -297,6 +297,7 @@ def format_limit(value: float, sig: int = 4) -> str:
     "20.00". Non-finite values are passed through untouched: ``inf`` means "no ceiling
     found" and must not become a number.
     """
+    value = float(value)
     if not math.isfinite(value) or value == 0.0:
         return f"{value:.{sig}g}"
 
@@ -383,6 +384,7 @@ def format_floor_places(value: float, places: int) -> str:
     For a capacity printed at fixed places, as the compliance detail prints volts; the
     ``:.3f`` it used rounded up (ledger 168).
     """
+    value = float(value)
     if not math.isfinite(value):
         return repr(value)
     quantum = Decimal(1).scaleb(-places)

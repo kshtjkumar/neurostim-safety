@@ -17,6 +17,7 @@ from .base import (
     _check_conductivity,
     _check_environment,
     _check_positive,
+    _coerce_float,
 )
 
 
@@ -42,6 +43,9 @@ class DiscElectrode(Electrode):
     """The physical electrode this disc stands in for by area, or empty for a real disc."""
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "diameter_um", _coerce_float("diameter_um", self.diameter_um)
+        )
         _check_positive("diameter_um", self.diameter_um)
         _check_environment(self.environment)
 
@@ -104,6 +108,16 @@ class RingElectrode(Electrode):
 
     def __post_init__(self) -> None:
         _check_environment(self.environment)
+        object.__setattr__(
+            self,
+            "outer_diameter_um",
+            _coerce_float("outer_diameter_um", self.outer_diameter_um),
+        )
+        object.__setattr__(
+            self,
+            "inner_diameter_um",
+            _coerce_float("inner_diameter_um", self.inner_diameter_um),
+        )
         _check_positive("outer_diameter_um", self.outer_diameter_um)
         if not math.isfinite(self.inner_diameter_um) or self.inner_diameter_um < 0:
             raise ValueError(
@@ -160,6 +174,8 @@ class RectangularElectrode(Electrode):
 
     def __post_init__(self) -> None:
         _check_environment(self.environment)
+        object.__setattr__(self, "width_um", _coerce_float("width_um", self.width_um))
+        object.__setattr__(self, "length_um", _coerce_float("length_um", self.length_um))
         _check_positive("width_um", self.width_um)
         _check_positive("length_um", self.length_um)
 

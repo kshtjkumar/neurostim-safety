@@ -43,6 +43,7 @@ import hashlib
 import importlib
 import json
 import math
+import numbers
 import platform
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -185,11 +186,14 @@ floats)."""
 
 
 def _numbers_as_floats(value: Any) -> Any:
-    """``value`` with every int (not bool) made a float, for a digest that does not
-    depend on how a number was typed (ledger 195)."""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int):
+    """``value`` with every real number (not bool) made a builtin float and every
+    NumPy boolean made a builtin bool, for a digest that does not depend on how a number
+    was typed (ledgers 195, 198)."""
+    if isinstance(value, bool) or (
+        type(value).__module__ == "numpy" and type(value).__name__ in ("bool", "bool_")
+    ):
+        return bool(value)
+    if isinstance(value, numbers.Real):
         return float(value)
     if isinstance(value, dict):
         return {k: _numbers_as_floats(v) for k, v in value.items()}

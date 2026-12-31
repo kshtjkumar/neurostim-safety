@@ -17,6 +17,7 @@ from .base import (
     _check_conductivity,
     _check_environment,
     _check_positive,
+    _coerce_float,
 )
 
 TipShape = Literal["flat", "hemispherical", "conical"]
@@ -41,6 +42,12 @@ class CylindricalBandElectrode(Electrode):
     environment: Environment = "full_space"
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "diameter_um", _coerce_float("diameter_um", self.diameter_um)
+        )
+        object.__setattr__(
+            self, "height_um", _coerce_float("height_um", self.height_um)
+        )
         _check_positive("diameter_um", self.diameter_um)
         _check_positive("height_um", self.height_um)
         _check_environment(self.environment)
@@ -106,6 +113,20 @@ class MicrowireElectrode(Electrode):
     environment: Environment = "full_space"
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "diameter_um", _coerce_float("diameter_um", self.diameter_um)
+        )
+        object.__setattr__(
+            self,
+            "exposed_length_um",
+            _coerce_float("exposed_length_um", self.exposed_length_um),
+        )
+        if self.cone_height_um is not None:
+            object.__setattr__(
+                self,
+                "cone_height_um",
+                _coerce_float("cone_height_um", self.cone_height_um),
+            )
         _check_positive("diameter_um", self.diameter_um)
         _check_environment(self.environment)
         if not math.isfinite(self.exposed_length_um) or self.exposed_length_um < 0:
@@ -219,6 +240,9 @@ class SphericalElectrode(Electrode):
     material: str = "Pt"
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "diameter_um", _coerce_float("diameter_um", self.diameter_um)
+        )
         _check_positive("diameter_um", self.diameter_um)
 
     largest_dimension_kind = "diameter"
@@ -264,6 +288,9 @@ class HemisphericalElectrode(Electrode):
     material: str = "Pt"
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "diameter_um", _coerce_float("diameter_um", self.diameter_um)
+        )
         _check_positive("diameter_um", self.diameter_um)
 
     largest_dimension_kind = "diameter"

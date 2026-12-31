@@ -30,7 +30,7 @@ from enum import Enum
 from typing import Literal, NamedTuple
 
 from ..data import cogan2016
-from ..geometry.base import Electrode
+from ..geometry.base import Electrode, _coerce_float
 from ..materials import Material, Policy, get_material, inherited_label
 from ..protocol import StimProtocol
 from ..uncertainty import Interval, most_restrictive
@@ -1113,7 +1113,7 @@ def _provisional(caveats: dict[str, bool], name: str) -> bool:
     if name not in LIMIT_BEARING:
         return False
     try:
-        return caveats[name]
+        return bool(caveats[name])
     except KeyError:
         raise KeyError(
             f"no caveat declared for limit-bearing check {name!r}; add it to the caveats "
@@ -2000,6 +2000,24 @@ class SafetyCalculator:
         counter_electrode: Electrode | None = None,
         counter_separation_um: float | None = None,
     ) -> None:
+        k = _coerce_float("k", k)
+        tissue_conductivity_S_per_m = _coerce_float(
+            "tissue_conductivity_S_per_m", tissue_conductivity_S_per_m
+        )
+        lead_resistance_ohm = _coerce_float("lead_resistance_ohm", lead_resistance_ohm)
+        resting_potential_V = _coerce_float("resting_potential_V", resting_potential_V)
+        if compliance_V is not None:
+            compliance_V = _coerce_float("compliance_V", compliance_V)
+        if measured_impedance_ohm is not None:
+            measured_impedance_ohm = _coerce_float(
+                "measured_impedance_ohm", measured_impedance_ohm
+            )
+        if capacitance_uF_cm2 is not None:
+            capacitance_uF_cm2 = _coerce_float("capacitance_uF_cm2", capacitance_uF_cm2)
+        if counter_separation_um is not None:
+            counter_separation_um = _coerce_float(
+                "counter_separation_um", counter_separation_um
+            )
         shannon_mod.validate_k(k)
         # At construction, as every other setting is (ledger 13): half a counter-electrode
         # input, or one the two-terminal budget cannot model, is refused here rather than

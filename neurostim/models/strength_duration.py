@@ -131,10 +131,10 @@ class StrengthDurationFit:
     least-squares interval is calibrated -- 94 % coverage at 5 % threshold noise over
     widths 50-800 us, and 0.94-0.98 across every noise level and design the Phase 6
     review tried. **Lapicque**: the interval comes from ``curve_fit``'s local covariance
-    and can under-cover on weakly informative designs -- 0.82 at 20 % noise with widths
-    only 50-200 us, 0.85 with widths only 400-3200 us, 0.90 at 10 % noise on 50-200 us --
-    and on such designs up to 29 % of noisy replicates are refused outright, so coverage
-    is conditional on the fit being accepted. Spread the widths across the chronaxie.
+    and can under-cover on weakly informative designs; see the weighted log-interval
+    validation table below (0.69-1.00 coverage for width span >= 8x, caveated below 8x,
+    with coverage conditional on the fit being accepted and not withheld; ledger 197).
+    Spread the widths across the chronaxie.
 
     **Lapicque interval (ledger 183).** Reported as ``c * exp(+/- t se / c)``, positive
     and asymmetric. It is withheld, with :attr:`uncertainty_note` saying so, when the
@@ -374,7 +374,9 @@ def fit_lapicque(
     """Fit the Lapicque form by Levenberg-Marquardt, seeded from the Weiss fit.
 
     The interval is ``curve_fit``'s local covariance; it can under-cover on weakly
-    informative designs (0.82 and 0.85 in the cases :class:`StrengthDurationFit` lists).
+    informative designs. See the weighted log-interval validation table in
+    :class:`StrengthDurationFit` (0.69-1.00 coverage for width span >= 8x, caveated
+    below 8x; ledger 197).
     """
     from scipy.optimize import curve_fit
 
