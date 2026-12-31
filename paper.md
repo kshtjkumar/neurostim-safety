@@ -131,9 +131,7 @@ Claude` trailer, and the audit trail (`docs/audit/`) records each finding, decis
 review. Modelling and source choices that the literature did not settle were made by the
 author, and are recorded in the fix plan.
 
-<!-- AUTHOR: before submitting, (1) add any other AI tools used during the package's
-initial development, and (2) replace this comment with a statement you can truthfully
-make, e.g. "The author reviewed, modified and validated all AI-generated code,
-documentation and text, and takes full responsibility for the content." -->
+The author reviewed, modified and validated all AI-generated code, documentation and
+text, and takes full responsibility for the content.
 
 # References

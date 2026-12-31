@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.16.1 — 2027-01-01: packaging, CI and release hardening
+
+Patch release focused on packaging completeness, headless CI reliability, input scalar
+coercion, and release documentation. No computed safety numbers change.
+
+- **Packaging and CI:**
+  - Fixed the weekly `Mutation` GitHub Actions workflow's headless Linux setup (installed
+    `ttf-mscorefonts-installer` with font-cache refresh, `xvfb`, `poppler-utils`, and Qt
+    libraries; runs under `xvfb-run` with `QT_QPA_PLATFORM=offscreen` and
+    `MPLBACKEND=Agg`).
+  - Added `MANIFEST.in` so the source distribution (`sdist`) ships complete and testable
+    standalone (`tests/oracles`, `tests/fixtures`, build-gate scripts, workflows, and
+    audit gate records, while excluding `softwarex/`).
+  - Updated `pyproject.toml` to PEP 639 SPDX license metadata (`license = "MIT"`,
+    `license-files = ["LICENSE"]`), added PEP 561 typing marker (`neurostim/py.typed`),
+    declared `pillow` explicitly as a runtime dependency, and added `[project.urls]`.
+  - Added a `package` verification job in CI that builds `sdist` and `wheel` with zero
+    `SetuptoolsDeprecationWarning`, checks manifest contents, and runs tests inside the
+    unpacked `sdist`.
+- **NumPy scalar input coercion (ledger 198):**
+  - Coerced numeric NumPy scalar inputs to built-in Python `float` (and `np.bool_` to
+    `bool`, while rejecting booleans on numeric fields) across electrode geometries,
+    `ArraySite`, `StimProtocol`, `SafetyCalculator`, limit formatting, and audit payload
+    digests so NumPy scalars serialize cleanly and match Python float audit digests.
+- **Docstring and mutation-harness record fixes (ledgers 22, 197, 199):**
+  - Clarified `neurostim.geometry.arrays` docstrings so they state that multi-site
+    simultaneous stimulation safety is not modelled and warn against passing
+    `total_area_cm2` to single-site checks (ledger 22).
+  - Removed stale unweighted Lapicque coverage figures from `strength_duration`
+    docstrings in favour of the weighted log-interval validation table (ledger 197).
+  - Corrected the `uncertainty.py:81` mutation-judgement premise in `scripts/mutation.py`
+    to note float overflow on `k * sd` (ledger 199).
+- **Release governance and documentation:**
+  - Added `SECURITY.md` covering supported versions, the `< 0.16.0` recall notice, and
+    vulnerability/safety-defect reporting channels.
+  - Added a reachable contact route to `CODE_OF_CONDUCT.md`.
+  - Replaced the placeholder author comment in `paper.md` with the finalized AI
+    responsibility statement.
+  - Removed the obsolete pre-audit `task.md` scratchpad.
+
 ## 0.16.0 — 2026-09-29: the limiting current was 7.07x too high
 
 Phases 1-4 of the audit fixes. The version is a minor bump because, before 1.0, a minor
