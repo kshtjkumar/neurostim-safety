@@ -245,3 +245,63 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y poppler-utils
           python scripts/verify_transcriptions.py
+
+  package:
+    name: Package build and sdist verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package and build backend
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]" "setuptools>=77.0.3" wheel
+
+      - name: Build sdist and wheel without deprecation warnings
+        run: |
+          python - <<'PY'
+          import os
+          import tarfile
+          import warnings
+          import zipfile
+          from pathlib import Path
+          from setuptools import SetuptoolsDeprecationWarning, build_meta
+
+          warnings.simplefilter("error", SetuptoolsDeprecationWarning)
+
+          dist = Path(os.environ["RUNNER_TEMP"]) / "dist"
+          dist.mkdir(parents=True, exist_ok=True)
+          sdist_name = build_meta.build_sdist(str(dist))
+          wheel_name = build_meta.build_wheel(str(dist))
+
+          with zipfile.ZipFile(dist / wheel_name) as zf:
+              wheel_names = set(zf.namelist())
+          assert "neurostim/py.typed" in wheel_names, "neurostim/py.typed missing from wheel"
+
+          with tarfile.open(dist / sdist_name, "r:gz") as tf:
+              sdist_names = tf.getnames()
+          prefix = next(n.split("/")[0] for n in sdist_names if "/" in n) + "/"
+          rel = {n[len(prefix):] for n in sdist_names if n.startswith(prefix)}
+          assert "tests/oracles/__init__.py" in rel, "tests/oracles/__init__.py missing from sdist"
+          assert (
+              "tests/fixtures/audit_c89fdf4_pt500_in_vivo.json" in rel
+          ), "audit fixture missing from sdist"
+          assert not any(
+              n == "softwarex" or n.startswith("softwarex/") for n in rel
+          ), "softwarex/ must not be packaged in sdist"
+          PY
+
+      - name: Test unpacked sdist standalone
+        env:
+          MPLBACKEND: Agg
+        run: |
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar -xzf "$RUNNER_TEMP"/dist/*.tar.gz -C "$RUNNER_TEMP/unpacked"
+          python -m pip install --no-deps --force-reinstall "$RUNNER_TEMP"/dist/*.whl
+          cd "$RUNNER_TEMP"/unpacked/neurostim_safety-*
+          pytest -q tests/test_reproducibility.py tests/test_oracles.py

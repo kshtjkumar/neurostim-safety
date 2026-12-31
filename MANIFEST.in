@@ -1,0 +1,13 @@
+include LICENSE README.md CITATION.cff CHANGELOG.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CODE_MISTAKES_LOG.md paper.md paper.bib .gitignore
+include neurostim/py.typed
+recursive-include tests *.py *.json
+recursive-include scripts *.py
+recursive-include examples *.py
+include .github/workflows/*.yml
+include docs/audit/FIX_PLAN_v2.md
+include docs/audit/commit_hash_map.txt
+include docs/audit/mutation_results.json
+prune softwarex
+prune example_output
+prune docs/api
+global-exclude __pycache__ *.py[cod] .DS_Store

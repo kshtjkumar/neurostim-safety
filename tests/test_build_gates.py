@@ -420,6 +420,8 @@ class TestLedgerGate:
         """The one-time pre-publication rewrite changed every id. A recorded old id passes
         only if the map sends it to exactly one existing commit; a dropped commit (40
         zeros), an unmapped id and an ambiguous prefix all fail."""
+        if not (REPO_ROOT / ".git").exists():
+            pytest.skip("requires a git checkout")
         module = _load_ledger_check()
         head = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
@@ -486,6 +488,8 @@ class TestLedgerGate:
 
     def test_a_fabricated_commit_hash_is_caught(self, tmp_path: Path) -> None:
         """A row may not claim a fix landed in a commit that does not exist."""
+        if not (REPO_ROOT / ".git").exists():
+            pytest.skip("requires a git checkout")
         rows = (
             "| 1 | 2026-09-22 | HIGH | a.py:1 | ok | done | 0000000000000000000000000000000000000000 |\n"
             "| 2 | 2026-09-22 | LOW | b.py:2 | ok | pending | pending |\n"
@@ -496,6 +500,8 @@ class TestLedgerGate:
         assert "0000000" in result.stderr
 
     def test_a_real_commit_hash_is_accepted(self, tmp_path: Path) -> None:
+        if not (REPO_ROOT / ".git").exists():
+            pytest.skip("requires a git checkout")
         head = subprocess.run(
             ["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=REPO_ROOT, check=True
         ).stdout.strip()
@@ -1169,8 +1175,10 @@ class TestTheLicenceIsTheOneTheMetadataDeclares:
         assert "<year>" not in text and "<copyright holders>" not in text
 
     def test_the_metadata_agrees(self) -> None:
-        assert 'license = { text = "MIT" }' in (REPO_ROOT / "pyproject.toml").read_text()
-        assert "\nlicense: MIT\n" in (REPO_ROOT / "CITATION.cff").read_text()
+        pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        assert 'license = "MIT"' in pyproject
+        assert 'license-files = ["LICENSE"]' in pyproject
+        assert "\nlicense: MIT\n" in (REPO_ROOT / "CITATION.cff").read_text(encoding="utf-8")
 
 
 class TestTheCitationHasNoPlaceholders:
@@ -1317,3 +1325,84 @@ def test_the_mutation_run_does_not_count_its_own_harness_tests_as_kills() -> Non
     assert "tests/test_build_gates.py::TestTheMutationGate" in mutation.HARNESS_TESTS
     source = MUTATION.read_text(encoding="utf-8")
     assert 'for test in HARNESS_TESTS for arg in ("--deselect", test)' in source
+
+
+def test_the_mutation_workflow_matches_headless_test_deps() -> None:
+    """The weekly mutation workflow runs the full suite on headless Linux, so it must
+    install the same Arial, Xvfb and poppler dependencies as CI's test/coverage jobs."""
+    workflow = (REPO_ROOT / ".github" / "workflows" / "mutation.yml").read_text(
+        encoding="utf-8"
+    )
+    for token in (
+        "ttf-mscorefonts-installer",
+        "fc-cache -f",
+        "xvfb",
+        "poppler-utils",
+        "QT_QPA_PLATFORM: offscreen",
+        "MPLBACKEND: Agg",
+        "xvfb-run -a python scripts/mutation.py",
+    ):
+        assert token in workflow, token
+
+
+def test_sdist_and_wheel_are_complete_and_warning_free(tmp_path: Path) -> None:
+    """Build sdist and wheel with SetuptoolsDeprecationWarning treated as an error and
+    verify PEP 561 typing marker, test fixtures/oracles, and exclusion of softwarex/."""
+    import tarfile
+    import zipfile
+
+    setuptools = pytest.importorskip("setuptools")
+    if int(setuptools.__version__.split(".", 1)[0]) < 77:
+        pytest.skip(
+            f"PEP 639 build check requires setuptools>=77 (found {setuptools.__version__})"
+        )
+
+    dist_dir = tmp_path / "dist"
+    src_dir = tmp_path / "src"
+    build_script = (
+        "import os, sys, tarfile, warnings\n"
+        "from pathlib import Path\n"
+        "from setuptools import SetuptoolsDeprecationWarning, build_meta\n"
+        "dist = Path(sys.argv[1])\n"
+        "unpacked = Path(sys.argv[2])\n"
+        "warnings.simplefilter('error', SetuptoolsDeprecationWarning)\n"
+        "dist.mkdir(parents=True, exist_ok=True)\n"
+        "unpacked.mkdir(parents=True, exist_ok=True)\n"
+        "sdist = build_meta.build_sdist(str(dist))\n"
+        "with tarfile.open(dist / sdist, 'r:gz') as tf:\n"
+        "    if hasattr(tarfile, 'data_filter'):\n"
+        "        tf.extractall(unpacked, filter='data')\n"
+        "    else:\n"
+        "        tf.extractall(unpacked)\n"
+        "roots = [p for p in unpacked.iterdir() if p.is_dir()]\n"
+        "assert len(roots) == 1, roots\n"
+        "os.chdir(roots[0])\n"
+        "wheel = build_meta.build_wheel(str(dist))\n"
+        "print(f'ARTIFACTS:{sdist}:{wheel}')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", build_script, str(dist_dir), str(src_dir)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout[-2000:] + "\n" + result.stderr[-2000:]
+    assert "SetuptoolsDeprecationWarning" not in result.stderr, result.stderr
+
+    marker = next(
+        line for line in reversed(result.stdout.splitlines()) if line.startswith("ARTIFACTS:")
+    )
+    _, sdist_name, wheel_name = marker.split(":", 2)
+
+    with zipfile.ZipFile(dist_dir / wheel_name) as zf:
+        wheel_names = set(zf.namelist())
+    assert "neurostim/py.typed" in wheel_names
+
+    with tarfile.open(dist_dir / sdist_name, "r:gz") as tf:
+        sdist_names = tf.getnames()
+    prefix = next(name.split("/")[0] for name in sdist_names if "/" in name) + "/"
+    rel = {name[len(prefix) :] for name in sdist_names if name.startswith(prefix)}
+    assert "tests/oracles/fail_ceiling.py" in rel
+    assert "tests/fixtures/audit_c89fdf4_pt500_in_vivo.json" in rel
+    assert not any(name == "softwarex" or name.startswith("softwarex/") for name in rel)

@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "neurostim-safety"
-version = "0.16.0"
+version = "0.16.1"
 description = "Electrode safety and stimulation modelling for neural interfaces, with primary-source provenance for every constant"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Kshitij Kumar" }]
 keywords = [
     "neurostimulation",
@@ -20,9 +21,8 @@ keywords = [
     "neural engineering",
 ]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -37,6 +37,7 @@ dependencies = [
     "scipy>=1.10",
     "matplotlib>=3.7",
     "pandas>=2.0",
+    "pillow>=10.0",
 ]
 
 [project.optional-dependencies]
@@ -50,8 +51,17 @@ dev = ["pytest==9.1.1", "pytest-cov==7.1.0", "coverage==7.16.1", "PyQt6>=6.5", "
 [project.scripts]
 neurostim-gui = "neurostim.gui.app:main"
 
+[project.urls]
+Homepage = "https://github.com/kshtjkumar/neurostim-safety"
+Repository = "https://github.com/kshtjkumar/neurostim-safety"
+Issues = "https://github.com/kshtjkumar/neurostim-safety/issues"
+Changelog = "https://github.com/kshtjkumar/neurostim-safety/blob/main/CHANGELOG.md"
+
 [tool.setuptools.packages.find]
 include = ["neurostim*"]
+
+[tool.setuptools.package-data]
+neurostim = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -855,10 +855,12 @@ class TestThePackageVersionIsBumpedForPhasesOneToFour:
         pyproject = re.search(
             r'^version = "([^"]+)"$', (root / "pyproject.toml").read_text(), re.M
         )
-        assert neurostim.__version__ == "0.16.0"
-        assert pyproject is not None and pyproject.group(1) == neurostim.__version__
-        assert "\nversion: 0.16.0\n" in (root / "CITATION.cff").read_text()
-        assert "\n## 0.16.0 " in (root / "CHANGELOG.md").read_text()
+        assert pyproject is not None
+        ver = pyproject.group(1)
+        assert tuple(int(p) for p in ver.split(".")[:3]) >= (0, 16, 1)
+        assert neurostim.__version__ == ver
+        assert f"\nversion: {ver}\n" in (root / "CITATION.cff").read_text()
+        assert f"\n## {ver} " in (root / "CHANGELOG.md").read_text()
 
 
 class TestTheFlatReportCarriesTheProvisionalAndIncompleteFlags:
@@ -1039,10 +1041,17 @@ class TestTheDigestIgnoresHowANumberWasTyped:
         a, b = audit.record(as_ints), audit.record(as_floats)
         assert a.payload_version == b.payload_version == 5
         assert a.digest == b.digest and a.digest_matches and b.digest_matches
-        # Version 4 keeps hashing the numbers as typed, so a stored version 4 digest
-        # still verifies against a record rebuilt at version 4.
-        a4, b4 = audit.record(as_ints, payload_version=4), audit.record(as_floats, payload_version=4)
+        # Version 4 keeps hashing stored numbers as typed (e.g. an int-typed record from
+        # before 0.16.1, when inputs were not coerced to float on construction), whereas
+        # version 5 hashes both identically.
+        from dataclasses import replace
+
+        b4 = audit.record(as_floats, payload_version=4)
+        a4_raw = replace(b4, settings={**b4.settings, "compliance_V": 7})
+        a4 = replace(a4_raw, digest=a4_raw.compute_digest())
         assert a4.digest != b4.digest and a4.digest_matches and b4.digest_matches
+        a5_from_int = replace(a, settings={**a.settings, "compliance_V": 7})
+        assert a5_from_int.compute_digest() == b.digest
 
     def test_an_old_record_still_verifies(self):
         from pathlib import Path
