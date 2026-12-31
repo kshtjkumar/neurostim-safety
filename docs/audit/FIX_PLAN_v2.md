@@ -1094,7 +1094,7 @@ BLOCKED, PARTIAL or LISTED-ONLY has been repaired; the repair is named in the no
 | 19 | HIGH | OK | C4.3 | **FIXED** `8520d84` |
 | 20 | MED | BLOCKED | C3.1 | **FIXED** `a010103`; equal-area sphere |
 | 21 | MED | OK | C3.1 | **FIXED** `a010103` |
-| 22 | MED | DOC | — | §8 |
+| 22 | MED | DOC | post-publication | **FIXED** `6fa6484`; §8 docstring overclaim removed and total_area_cm2 warning added |
 | 23 | MED | DOC | C6.6 | **FIXED** `c2de844`; square and pow |
 | 24 | MED | OK | C4.1 | **FIXED** `53a0713` |
 | 25 | MED | OK | C4.1 (C4.1b) | **FIXED** `55afec4`; option (c), inherited constants labelled |
@@ -1307,13 +1307,16 @@ BLOCKED, PARTIAL or LISTED-ONLY has been repaired; the repair is named in the no
 | 194 | LOW | — (Phase 8 review) | C8b.2 | **FIXED** `de4052e`; C8b.2; full re-run of record `c71d4b8` (C8b.2b) |
 | 195 | LOW | — (Phase 8 review) | C8b.4 | **FIXED** `2fb74b8`; C8b.4 |
 | 196 | LOW | — (Phase 8 review) | C8b.4 | **FIXED** `bb1a114`; C8b.4 |
-| 197 | LOW | — (Phase 8b review n1) | open | known limitation, unscheduled: stale Lapicque coverage sentences in two docstrings; MINOR after the final review, so logged not fixed (user rule, Phase 8b) |
-| 198 | LOW | — (Phase 8b review n2, pre-existing) | open | known limitation, unscheduled: numpy scalar inputs crash audit.record/build_report and assess(); loud, never a wrong number; MINOR after the final review, so logged not fixed |
-| 199 | LOW | — (Phase 8b review n3) | open | known limitation, unscheduled: the uncertainty.py:81 'equivalent' judgements are false at k*sd overflow (unreachable from safety paths; score unaffected); MINOR after the final review, so logged not fixed |
+| 197 | LOW | — (Phase 8b review n1) | post-publication | **FIXED** `6fa6484`; stale unweighted 0.82/0.85/0.90 Lapicque prose replaced with reference to weighted log-interval validation table |
+| 198 | LOW | — (Phase 8b review n2, pre-existing) | post-publication | **FIXED** `6fa6484`; NumPy scalar coercion to builtin float/bool at construction and in limit formatters/audit digests |
+| 199 | LOW | — (Phase 8b review n3) | post-publication | **FIXED** `6fa6484`; both uncertainty.py:81 JUDGEMENTS strings updated to note k * sd float overflow |
 | 200 | MEDIUM | — (first GitHub CI run) | post-publication | fit_weiss intercept refused within float resolution; fit_lapicque seeding kept for that case |
 | 201 | LOW | — (first GitHub CI runs) | post-publication | CI environment: xvfb, numpy pin for mypy, rcParams cast, full-history checkout, Arial on Linux |
 | 202 | LOW | — (SoftwareX preparation) | post-publication | Shannon detail verdict word matches the check status |
 | 203 | LOW | — (SoftwareX preparation) | post-publication | a regime-alternative check skipped does not mark the limit incomplete |
+| 204 | HIGH | — (0.16.1 release hardening) | post-publication | **FIXED** `7a11548`; headless Linux Arial/xvfb/offscreen setup added to weekly mutation workflow |
+| 205 | HIGH | — (0.16.1 release hardening) | post-publication | **FIXED** `7a11548`; complete MANIFEST.in, PEP 639/561 metadata, pillow dependency, CI package job |
+| 206 | LOW | — (0.16.1 release hardening) | post-publication | **FIXED** `19b70d2`; finalized paper.md AI statement, SECURITY.md, CODE_OF_CONDUCT contact, removed task.md |
 
 **Merge policy.** The Commit column of `CODE_MISTAKES_LOG.md` records each hash **as made**,
 and the repository's policy — written into that file's header, and repeated in CONTRIBUTING
