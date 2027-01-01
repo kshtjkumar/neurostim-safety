@@ -71,15 +71,35 @@ class TransientResult:
         current = _coerce_float("current_uA", self.current_uA)
         pw = _coerce_float("pulse_width_us", self.pulse_width_us)
         area = _coerce_float("area_cm2", self.area_cm2)
+        access_v = _coerce_float("access_voltage_V", self.access_voltage_V)
+        peak_v = _coerce_float("peak_potential_V", self.peak_potential_V)
+        max_pol_v = _coerce_float("max_polarisation_V", self.max_polarisation_V)
+        rest_v = _coerce_float("resting_potential_V", self.resting_potential_V)
         if not math.isfinite(current) or current == 0.0:
             raise ValueError(f"current_uA must be finite and non-zero, got {self.current_uA!r}")
         if not math.isfinite(pw) or pw <= 0.0:
             raise ValueError(f"pulse_width_us must be finite and > 0, got {self.pulse_width_us!r}")
         if not math.isfinite(area) or area <= 0.0:
             raise ValueError(f"area_cm2 must be finite and > 0, got {self.area_cm2!r}")
+        for name, val in (
+            ("access_voltage_V", access_v),
+            ("peak_potential_V", peak_v),
+            ("max_polarisation_V", max_pol_v),
+            ("resting_potential_V", rest_v),
+        ):
+            if not math.isfinite(val):
+                raise ValueError(f"{name} must be finite, got {val!r}")
+        if max_pol_v < 0.0:
+            raise ValueError(
+                f"max_polarisation_V must be >= 0, got {self.max_polarisation_V!r}"
+            )
         object.__setattr__(self, "current_uA", current)
         object.__setattr__(self, "pulse_width_us", pw)
         object.__setattr__(self, "area_cm2", area)
+        object.__setattr__(self, "access_voltage_V", access_v)
+        object.__setattr__(self, "peak_potential_V", peak_v)
+        object.__setattr__(self, "max_polarisation_V", max_pol_v)
+        object.__setattr__(self, "resting_potential_V", rest_v)
 
     @property
     def access_resistance_ohm(self) -> float:

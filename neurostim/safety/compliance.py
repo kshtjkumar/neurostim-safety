@@ -519,9 +519,24 @@ class ComplianceResult:
             if available_V <= cap:
                 return 0.0, 0.0
             return (available_V - cap) / linear, math.ulp(max(available_V, cap)) / linear
-        if math.isinf(cap) or available_V <= (linear * cap / active_slope) + cap:
+        if math.isinf(cap):
             slope = linear + active_slope
-            plateau = math.ulp(available_V) / slope if math.isfinite(cap) else 0.0
+            return available_V / slope, 0.0
+        kink_offset_V = linear * cap / active_slope
+        if available_V - cap <= kink_offset_V:
+            slope = linear + active_slope
+            # Near the kink above `cap`, float rounding of `cap + linear * I` can still
+            # pass past `cap / active_slope` on the capped branch, whose plateau is
+            # `ulp(max(available_V, cap)) / linear` rather than `ulp / (linear + active_slope)`.
+            near_kink = (
+                available_V > cap
+                and (available_V - cap) + math.ulp(max(available_V, cap)) >= kink_offset_V
+            )
+            plateau = (
+                math.ulp(max(available_V, cap)) / linear
+                if near_kink
+                else math.ulp(available_V) / slope
+            )
             return available_V / slope, plateau
         # Above the offset cap, `required` adds `linear * I` to the constant `cap`: one ulp
         # of the sum is an additive float plateau of width `ulp(max(available_V, cap)) / linear`.
@@ -789,6 +804,7 @@ def evaluate(
     counter_area = 0.0
     counter_capacitance = 0.0
     counter_return_capacitance = 0.0
+    counter_mat: Material | None = None
     if counter_electrode is not None and counter_separation_um is not None:
         counter_r = counter_electrode.access_resistance_ohm(tissue_conductivity_S_per_m)
         factor = 2.0 * math.pi if electrode.environment == "half_space" else 4.0 * math.pi
@@ -928,9 +944,16 @@ def evaluate(
         counter_return_capacitance_uF_cm2=counter_return_capacitance,
         overshoot_fraction=overshoot_fraction,
         capacitance_provisional=(
-            not measured_capacitance
-            and mat.water_window is not None
-            and not mat.cic.verified
+            (
+                not measured_capacitance
+                and mat.water_window is not None
+                and not mat.cic.verified
+            )
+            or (
+                counter_mat is not None
+                and counter_mat.water_window is not None
+                and not counter_mat.cic.verified
+            )
         ),
         offset_pulses=offset_pulses,
         offset_factor=offset_factor,

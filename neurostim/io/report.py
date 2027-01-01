@@ -429,15 +429,26 @@ def _cic_provenance_for(
     return text
 
 
-def _cic_provenance(calc: SafetyCalculator) -> str:
+def _cic_provenance(
+    calc: SafetyCalculator, assessment: SafetyAssessment | None = None
+) -> str:
     """The charge-injection record in uC/cm2, naming the polarity sub-range applied.
 
     The row printed "0.05-0.15 mC/cm2" beside a limit of 100 uC/cm2; the cathodic-first
     100-150 that produced it appeared only in prose further down (ledger 61/M2).
+    When over-recovery (``r_a > 1``) makes the return phase bind, uses the binding
+    phase's polarity from ``assessment.charge``.
     """
-    return _cic_provenance_for(
-        calc.material, calc.p.anodic_first, f"{calc.p.leading_polarity}-first"
-    )
+    if assessment is not None and assessment.charge.polarity in (
+        "anodic-first",
+        "cathodic-first",
+    ):
+        anodic = assessment.charge.polarity == "anodic-first"
+        label = assessment.charge.polarity
+    else:
+        anodic = calc.p.anodic_first
+        label = f"{calc.p.leading_polarity}-first"
+    return _cic_provenance_for(calc.material, anodic, label)
 
 
 def _computed_rows(
@@ -483,6 +494,14 @@ def _computed_rows(
         exceeds=not assessment.shannon.passes,
         decimals=3,
     )
+    peak_text = (
+        f"{assessment.water_window.peak_potential_V:+.3f} V "
+        f"{_xml_escape(_potential_scale(calc))}"
+    )
+    if assessment.water_window.return_peak_potential_V is not None:
+        peak_text += (
+            f" (return peak {assessment.water_window.return_peak_potential_V:+.3f} V)"
+        )
     rows: list[tuple[str, str]] = [
         (
             "Charge density",
@@ -509,8 +528,7 @@ def _computed_rows(
         ),
         (
             "Peak electrode potential",
-            f"{assessment.water_window.peak_potential_V:+.3f} V "
-            f"{_xml_escape(_potential_scale(calc))}",
+            peak_text,
         ),
         (
             "Required compliance",
@@ -536,7 +554,7 @@ def _provenance_rows(
     confirmed (ledger 30); it used to be applied with no provenance row at all.
     """
     prov: list[tuple[str, str]] = [
-        ("Charge-injection limit", _xml_escape(_cic_provenance(calc))),
+        ("Charge-injection limit", _xml_escape(_cic_provenance(calc, assessment))),
     ]
     if calc.material.water_window is not None:
         window = calc.material.water_window.describe()

@@ -164,8 +164,9 @@ class Electrode(ABC):
         exact = (
             "exact" if self.access_resistance_is_exact else f"{self.substitute_name} approx."
         )
+        material_label = getattr(self.material, "key", self.material)
         return (
-            f"{self.shape_name} [{self.material}] {dims} -> "
+            f"{self.shape_name} [{material_label}] {dims} -> "
             f"area {self.area_cm2:.4g} cm^2, "
             f"R_access {self.access_resistance_ohm():.0f} ohm ({exact})"
         )

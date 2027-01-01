@@ -1248,12 +1248,27 @@ def _evaluate_cic_for_protocol(
         [lead_res.max_current_interval_uA, ret_res.max_current_interval_uA]
     )
     if not ret_res.passes and lead_res.passes:
-        return ret_res, combined_interval, scale
-    if not lead_res.passes and ret_res.passes:
-        return lead_res, combined_interval, 1.0
-    if ret_res.max_current_uA <= lead_res.max_current_uA:
-        return ret_res, combined_interval, scale
-    return lead_res, combined_interval, 1.0
+        binding, other, other_label, used_scale = ret_res, lead_res, "leading phase", scale
+    elif not lead_res.passes and ret_res.passes:
+        binding, other, other_label, used_scale = lead_res, ret_res, "return phase", 1.0
+    elif ret_res.max_current_uA <= lead_res.max_current_uA:
+        binding, other, other_label, used_scale = ret_res, lead_res, "leading phase", scale
+    else:
+        binding, other, other_label, used_scale = lead_res, ret_res, "return phase", 1.0
+    # Preserve a pulse-width mismatch warning from the other phase when asymmetric
+    # return_phase_ratio puts it outside the measured width band.
+    if (
+        other.condition_warning
+        and other.condition_warning != binding.condition_warning
+    ):
+        other_note = f"{other_label}: {other.condition_warning}"
+        merged_warning = (
+            f"{binding.condition_warning}; {other_note}"
+            if binding.condition_warning
+            else other_note
+        )
+        binding = replace(binding, condition_warning=merged_warning)
+    return binding, combined_interval, used_scale
 
 
 def _counter_charge_ceiling_uA(
@@ -1666,11 +1681,16 @@ def _water_window_check(
             detail=result.describe(),
         )
     if not result.passes:
-        if (
-            result.window is not None
-            and result.window.contains(result.peak_potential_V)
-            and result.return_peak_potential_V is not None
-        ):
+        return_breach_worse = False
+        if result.window is not None and result.return_peak_potential_V is not None:
+            if result.polarity == "anodic":
+                leading_headroom = result.window.anodic_V - result.peak_potential_V
+                returning_headroom = result.return_peak_potential_V - result.window.cathodic_V
+            else:
+                leading_headroom = result.peak_potential_V - result.window.cathodic_V
+                returning_headroom = result.window.anodic_V - result.return_peak_potential_V
+            return_breach_worse = returning_headroom < leading_headroom
+        if return_breach_worse and result.return_peak_potential_V is not None:
             summary = (
                 f"return-phase peak {result.return_peak_potential_V:+.2f} V leaves "
                 f"the window by {abs(result.headroom_V):.2f} V"

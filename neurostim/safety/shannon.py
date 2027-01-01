@@ -46,6 +46,7 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ..geometry.base import _coerce_float
 from ..units import charge_uC
 from ._limits import floor_to_pass, format_against, format_limit, format_setting
 
@@ -153,7 +154,8 @@ def geometry_caveat(electrode: Electrode | None) -> str:
 
 def validate_k(k: float) -> None:
     """Raise if ``k`` is not a finite number in float64 range for ``10**k``."""
-    if not math.isfinite(k) or abs(k) > 300.0:
+    k_val = _coerce_float("k", k)
+    if not math.isfinite(k_val) or abs(k_val) > 300.0:
         raise ValueError(
             f"Shannon k must be finite and within [-300, 300], got {k!r}"
         )

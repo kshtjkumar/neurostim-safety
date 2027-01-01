@@ -49,6 +49,7 @@ from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from . import _repro
+from .geometry.base import _is_bool_scalar
 
 if TYPE_CHECKING:  # pragma: no cover
     from .safety.assessment import SafetyCalculator
@@ -177,15 +178,20 @@ class AuditRecord:
 
 
 def _strict_equal(a: Any, b: Any) -> bool:
-    """Equality that does not equate ``bool`` with ``int``/``float`` (``0 != False``)."""
-    if isinstance(a, bool) != isinstance(b, bool):
+    """Equality that does not equate ``bool`` with ``int``/``float`` (``0 != False``).
+
+    JSON has a single array type, so ``list`` and ``tuple`` compare equal when their
+    elements are strictly equal (e.g. a tuple from ``asdict()`` against a list loaded from
+    JSON).
+    """
+    if _is_bool_scalar(a) != _is_bool_scalar(b):
         return False
     if isinstance(a, dict) and isinstance(b, dict):
         if a.keys() != b.keys():
             return False
         return all(_strict_equal(a[k], b[k]) for k in a)
     if isinstance(a, list | tuple) and isinstance(b, list | tuple):
-        if type(a) is not type(b) or len(a) != len(b):
+        if len(a) != len(b):
             return False
         return all(_strict_equal(x, y) for x, y in zip(a, b, strict=True))
     return bool(a == b)
@@ -527,6 +533,26 @@ def load(text: str) -> AuditRecord:
     missing = sorted(required - set(body))
     if missing:
         raise ValueError(f"missing required audit record field(s): {missing}")
+    for key in (
+        "electrode",
+        "protocol",
+        "settings",
+        "constants",
+        "results",
+        "constants_v2",
+        "answer",
+        "model_constants",
+        "constants_v6",
+    ):
+        if key in body and not isinstance(body[key], dict):
+            raise ValueError(
+                f"audit record {key!r} must be an object, got {type(body[key]).__name__}"
+            )
+    for key in ("package_version", "timestamp_utc", "python_version", "digest"):
+        if key in body and not isinstance(body[key], str):
+            raise ValueError(
+                f"audit record {key!r} must be a string, got {type(body[key]).__name__}"
+            )
     return AuditRecord(**body)
 
 

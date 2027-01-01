@@ -278,7 +278,7 @@ JUDGEMENTS: tuple[tuple[str, str, str, str, str], ...] = (
     ("neurostim/safety/compliance.py", "self.return_phase_width_us > 0.0", ">", ">=",
      "the width comparison: a return phase of zero width always carries zero current, so "
      "the current comparison already decides"),
-    ("neurostim/safety/compliance.py", "available_V <= (linear * cap", "<=", "<",
+    ("neurostim/safety/compliance.py", "available_V - cap <= kink_offset_V", "<=", "<",
      "at equality both branches give cap / active_slope, the same seed"),
     ("neurostim/safety/compliance.py", "return_factor > 0.0 and", ">", ">=",
      "with return_factor 0 the return phase draws no current and "

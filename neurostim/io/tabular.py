@@ -410,7 +410,10 @@ def read_batch_csv(path: str | Path, **kwargs: Any) -> pd.DataFrame:
     (ledger 51).
     """
     try:
-        frame = pd.read_csv(path)
+        # Keep empty cells as "" rather than float("nan") so blank optional columns
+        # (including compliance_V) fall back to their defaults while explicit "nan"
+        # cells still fail loudly (ledger 52, D13).
+        frame = pd.read_csv(path, keep_default_na=False)
     except (UnicodeDecodeError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
         raise ValueError(f"cannot read batch CSV {path}: {type(exc).__name__}: {exc}") from exc
     if frame.empty:

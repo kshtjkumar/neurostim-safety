@@ -362,6 +362,7 @@ def current_limit_sweep(
         raise ValueError("currents_uA must be a non-empty 1-D sequence of positive numbers")
     if not np.all(np.isfinite(currents)) or np.any(currents <= 0.0):
         raise ValueError("currents_uA must contain only finite values > 0")
+    currents = np.sort(currents)
 
     ax.loglog(currents, currents, color=PALETTE["light_grey"], linewidth=0.8,
               linestyle=":", label="requested", zorder=1)
@@ -425,7 +426,7 @@ def current_limit_sweep(
 
     ax.set_xlabel("Requested current (µA)")
     ax.set_ylabel("Permitted current (µA)")
-    ax.set_title(f"Amplitude limits, {electrode.material}", pad=4)
+    ax.set_title(f"Amplitude limits, {calc.material.key}", pad=4)
     # Below the axes: every candidate is a horizontal line spanning the full width, so a
     # legend inside the plot covered some of them, and on a refusal it clipped the
     # sentence that replaces the limit (ledger 166).

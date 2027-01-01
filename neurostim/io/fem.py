@@ -42,7 +42,25 @@ _POSITION_ALIASES = {
     "y": ("y", "y_um", "y [um]", "y (um)", "coord_y"),
     "z": ("z", "z_um", "z [um]", "z (um)", "coord_z"),
 }
-_POTENTIAL_ALIASES = ("v", "v_v", "potential", "potential_v", "phi", "voltage", "es.v")
+_POTENTIAL_ALIASES = (
+    "v",
+    "v_v",
+    "v (v)",
+    "v [v]",
+    "potential",
+    "potential_v",
+    "potential (v)",
+    "potential [v]",
+    "phi",
+    "phi (v)",
+    "phi [v]",
+    "voltage",
+    "voltage (v)",
+    "voltage [v]",
+    "es.v",
+    "es.v (v)",
+    "es.v [v]",
+)
 
 
 def _match_column(columns: list[str], candidates: tuple[str, ...]) -> str | None:
@@ -80,22 +98,41 @@ def _infer_sep(path: Path, first_body_line: str | None) -> str:
         return "\t"
     if suffix == ".txt":
         if first_body_line is not None:
-            if "," in first_body_line:
-                return ","
             if "\t" in first_body_line:
                 return "\t"
+            if "," in first_body_line:
+                return ","
             return r"\s+"
         return "\t"
     return ","
+
+
+def _reject_duplicate_alias_columns(
+    columns: list[str], all_aliases: set[str]
+) -> None:
+    """Reject exact or case-duplicate alias columns before pandas renames duplicates to ``x.1``."""
+    seen: dict[str, list[str]] = {}
+    for col in columns:
+        key = col.strip().lower()
+        if key in all_aliases:
+            seen.setdefault(key, []).append(col)
+    for matches in seen.values():
+        if len(matches) > 1:
+            raise ValueError(
+                f"ambiguous columns {matches}: each names the same quantity; "
+                f"drop all but one"
+            )
 
 
 def _read_delimited_field(
     path: Path, sep: str | None, read_kwargs: dict
 ) -> pd.DataFrame:
     """Read a delimited FEM table, preserving COMSOL ``% x, y, z, V`` header lines."""
+    csv_kwargs = dict(read_kwargs)
+    csv_kwargs.setdefault("encoding", "utf-8-sig")
     if any(k in read_kwargs for k in ("comment", "names", "header")):
         effective_sep = _infer_sep(path, None) if sep is None else sep
-        return pd.read_csv(path, sep=effective_sep, **read_kwargs)
+        return pd.read_csv(path, sep=effective_sep, **csv_kwargs)
 
     all_aliases = {
         alias
@@ -105,7 +142,7 @@ def _read_delimited_field(
     last_percent_line: str | None = None
     first_body_idx: int | None = None
     first_body_line: str | None = None
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
+    with path.open("r", encoding="utf-8-sig", errors="replace") as handle:
         for idx, raw in enumerate(handle):
             stripped = raw.strip()
             if not stripped:
@@ -127,6 +164,7 @@ def _read_delimited_field(
         )
         header_has_alias = any(c.lower() in all_aliases for c in header_cols)
         if not body_has_alias and header_has_alias:
+            _reject_duplicate_alias_columns(header_cols, all_aliases)
             return pd.read_csv(
                 path,
                 sep=effective_sep,
@@ -134,10 +172,15 @@ def _read_delimited_field(
                 header=None,
                 names=header_cols,
                 comment="%",
-                **read_kwargs,
+                **csv_kwargs,
             )
 
-    return pd.read_csv(path, sep=effective_sep, comment="%", **read_kwargs)
+    if first_body_line is not None:
+        _reject_duplicate_alias_columns(
+            _split_header_line(first_body_line, effective_sep), all_aliases
+        )
+
+    return pd.read_csv(path, sep=effective_sep, comment="%", **csv_kwargs)
 
 
 @dataclass

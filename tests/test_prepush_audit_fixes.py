@@ -54,6 +54,7 @@ from neurostim.models import thermal as thermal_mod
 from neurostim.models import vta as vta_mod
 from neurostim.safety import compliance as compliance_mod
 from neurostim.safety import shannon as shannon_mod
+from neurostim.safety import water_window as ww_mod
 from neurostim.viz import plots, style
 
 
@@ -1073,9 +1074,12 @@ class TestEdgeCaseValidationCoverage:
         assert any("results.status" in d for d in diffs)
         assert any("results.extra_bogus" in d for d in diffs)
 
-        # _strict_equal and _diff handle lists, nested dicts, missing keys, and types.
+        # _strict_equal and _diff treat JSON-array-equivalent list/tuple sequences as equal
+        # while distinguishing lengths and bool vs int/float (0 != False, 1 != True).
         assert audit._strict_equal([1, 2], [1, 2])
-        assert not audit._strict_equal([1, 2], (1, 2))
+        assert audit._strict_equal([1, 2], (1, 2))
+        assert not audit._strict_equal([1, 2], [1, 2, 3])
+        assert not audit._strict_equal([1, 2], [1, True])
         assert not audit._strict_equal({"a": 1}, {"b": 1})
         diffs_dict = audit._diff("r", {"a": 1}, {"b": 2})
         assert len(diffs_dict) == 2
@@ -1266,4 +1270,231 @@ class TestEdgeCaseValidationCoverage:
         )
         fig, _ = plots.safety_summary(calc_custom)
         plt.close(fig)
+
+
+class TestReviewHardeningRegressions:
+    """Regressions uncovered by adversarial review of the D1-D27 pre-push fixes."""
+
+    @pytest.mark.parametrize("td", [1e14, 1e15, 1e16, math.inf])
+    @pytest.mark.parametrize("ra,anodic", [(0.5, False), (1.5, False), (1.5, True)])
+    @pytest.mark.parametrize("use_counter", [False, True])
+    def test_d2_compliance_kink_near_cap_settles_without_crash(
+        self, td: float, ra: float, anodic: bool, use_counter: bool
+    ) -> None:
+        e = DiscElectrode(500.0, "Pt")
+        ce = DiscElectrode(500.0, "Pt") if use_counter else None
+        sep = 2000.0 if use_counter else None
+        cap = 0.8 if (anodic != (ra > 1.0)) else 0.6
+        for ulps in (-1, 0, 1, 2):
+            cv = cap + ulps * math.ulp(cap)
+            p = StimProtocol(1e-15, 200.0, 130.0, td, anodic_first=anodic, charge_recovery_ratio=ra)
+            res = compliance_mod.evaluate(
+                e, p, compliance_V=cv, counter_electrode=ce, counter_separation_um=sep
+            )
+            ceil = res.max_current_uA
+            assert math.isfinite(ceil) and ceil >= 0.0
+            assert not (res.passes and ceil == 0.0)
+            if ceil > 0.0:
+                assert res.required_V_at(ceil) <= cv
+                assert res.required_V_at(math.nextafter(ceil, math.inf)) > cv
+
+    def test_d1_double_breach_summary_and_overshoot_validation(self) -> None:
+        # When both leading and return peaks breach the water window, the summary must
+        # name the peak whose headroom matches abs(result.headroom_V).
+        calc = SafetyCalculator(
+            DiscElectrode(500.0, "Pt"),
+            StimProtocol(10000.0, 200.0, 1.0, 0.001, charge_recovery_ratio=5.0),
+        )
+        assessment = calc.assess()
+        ww_chk = next(c for c in assessment.checks if c.name == "Water window")
+        assert ww_chk.status is Status.FAIL
+        assert ww_chk.summary.startswith("return-phase peak")
+        assert assessment.water_window is not None
+        assert assessment.water_window.return_peak_potential_V is not None
+        assert f"{assessment.water_window.return_peak_potential_V:+.2f} V" in ww_chk.summary
+
+        for bad in (float("nan"), math.inf, -0.5):
+            with pytest.raises(ValueError, match="return_overshoot_fraction"):
+                ww_mod.evaluate("Pt", 10.0, return_overshoot_fraction=bad)
+        with pytest.raises(TypeError, match="return_overshoot_fraction"):
+            ww_mod.evaluate("Pt", 10.0, return_overshoot_fraction=cast(Any, True))
+
+    def test_d4_d5_asymmetric_return_width_warning_not_dropped(self) -> None:
+        # Anodic-first Pt at r_a = 1.5 with a 10 us return phase (20x shorter than 200 us):
+        # leading anodic (50 uC/cm^2) binds the ceiling, but the return phase's 20x width
+        # mismatch must still surface as CAUTION rather than silent PASS.
+        calc = SafetyCalculator(
+            DiscElectrode(500.0, "Pt"),
+            StimProtocol(
+                10.0, 200.0, 10.0, 1.0,
+                anodic_first=True,
+                charge_recovery_ratio=1.5,
+                return_phase_ratio=0.05,
+            ),
+        )
+        cic_chk = next(c for c in calc.assess().checks if c.name == "Charge injection limit")
+        assert cic_chk.status is Status.CAUTION
+        assert "return phase:" in cic_chk.detail
+
+    def test_d10_d20_material_typed_electrodes_audit_describe_and_provisionality(
+        self, tmp_path: Path
+    ) -> None:
+        custom_pt = with_measured_cic(get_material("Pt"), np.float32(125.0), note="bench")
+        custom_counter = with_measured_cic(get_material("SIROF"), np.float32(250.0), note="cnt")
+        active = DiscElectrode(500.0, cast(Any, custom_pt))
+        counter = DiscElectrode(500.0, cast(Any, custom_counter))
+        assert "[Pt]" in active.describe() and "Material(" not in active.describe()
+
+        calc = SafetyCalculator(
+            active,
+            StimProtocol(80.0, 200.0, 130.0, 1.0),
+            compliance_V=10.0,
+            counter_electrode=counter,
+            counter_separation_um=2000.0,
+        )
+        rec = audit.record(calc)
+        loaded = audit.load(rec.to_json())
+        ok, diffs = audit.reproduces(loaded, calc)
+        assert ok, f"reproduces failed on Material-typed electrodes: {diffs}"
+
+        # Unverified counter alone marks compliance capacitance provisional.
+        calc_cnt_only = SafetyCalculator(
+            DiscElectrode(500.0, "Pt"),
+            StimProtocol(80.0, 200.0, 130.0, 1.0),
+            compliance_V=10.0,
+            counter_electrode=counter,
+            counter_separation_um=2000.0,
+        )
+        assert calc_cnt_only.assess().compliance.capacitance_provisional is True
+
+        # current_limit_sweep title uses material key, not dataclass repr, and handles
+        # unsorted current arrays cleanly.
+        ax = plots.current_limit_sweep(
+            active, StimProtocol(80.0, 200.0, 130.0, 1.0), [100.0, 1.0, 10.0]
+        )
+        assert ax.get_title() == "Amplitude limits, Pt"
+        plt.close(ax.figure)
+
+        # audit.load rejects non-dict/non-str field types cleanly with ValueError.
+        raw = json.loads(rec.to_json())
+        for key, bad_val in [("results", []), ("constants", []), ("digest", 123)]:
+            with pytest.raises(ValueError):
+                audit.load(json.dumps({**raw, key: bad_val}))
+
+    def test_d13_read_batch_csv_handles_blank_compliance_while_rejecting_explicit_nan(
+        self, tmp_path: Path
+    ) -> None:
+        csv_ok = tmp_path / "blank_comp.csv"
+        csv_ok.write_text(
+            "label,shape,diameter_um,outer_diameter_um,inner_diameter_um,material,"
+            "current_uA,pulse_width_us,frequency_hz,train_duration_s,compliance_V\n"
+            "set,disc,200,,,Pt,50,200,130,1,10.0\n"
+            "blank,ring,,330,270,Pt,50,200,130,1,\n",
+            encoding="utf-8",
+        )
+        frame = read_batch_csv(csv_ok, stop_on_error=True)
+        assert list(frame["label"]) == ["set", "blank"]
+        assert all(frame["status"] != "ERROR")
+
+        csv_nan = tmp_path / "explicit_nan_comp.csv"
+        csv_nan.write_text(
+            "label,shape,diameter_um,material,current_uA,pulse_width_us,frequency_hz,"
+            "train_duration_s,compliance_V\n"
+            "ok,disc,100,Pt,80,200,130,1,10.0\n"
+            "nan_cell,disc,100,Pt,80,200,130,1,nan\n",
+            encoding="utf-8",
+        )
+        with pytest.warns(UserWarning, match="rows failed to build"):
+            frame_nan = read_batch_csv(csv_nan)
+        by_lbl = {r["label"]: r for _, r in frame_nan.iterrows()}
+        assert by_lbl["ok"]["status"] != "ERROR"
+        assert by_lbl["nan_cell"]["status"] == "ERROR"
+        assert "compliance_V" in by_lbl["nan_cell"]["error"]
+
+    def test_d15_pdf_over_recovery_uses_binding_polarity_and_shows_return_peak(
+        self, tmp_path: Path
+    ) -> None:
+        if shutil.which("pdftotext") is None:
+            pytest.skip("pdftotext not available")
+        calc = SafetyCalculator(
+            DiscElectrode(500.0, "Pt"),
+            StimProtocol(100.0, 200.0, 1.0, 0.001, charge_recovery_ratio=5.0),
+        )
+        pdf_path = tmp_path / "ra5_prov.pdf"
+        build_report(calc, pdf_path)
+        text = subprocess.check_output(["pdftotext", str(pdf_path), "-"], text=True)
+        assert "anodic-first 50-100 uC/cm2 applied" in text
+        assert "return peak" in text
+
+    def test_d22_fem_utf8_bom_comsol_units_and_exact_duplicate_columns(
+        self, tmp_path: Path
+    ) -> None:
+        bom_csv = tmp_path / "bom.csv"
+        bom_csv.write_bytes(
+            b"\xef\xbb\xbf% Model: test.mph\n% x, y, z, V\n"
+            b"0,0,0,1.0\n100,0,0,0.5\n0,100,0,0.5\n0,0,100,0.5\n"
+        )
+        assert load_field(bom_csv).points_um.shape == (4, 3)
+
+        units_txt = tmp_path / "units.txt"
+        units_txt.write_text(
+            "% Model: test.mph\n% X (um)   Y (um)   Z (um)   V (V)\n"
+            "0 0 0 1.0\n100 0 0 0.5\n0 100 0 0.5\n0 0 100 0.5\n",
+            encoding="utf-8",
+        )
+        assert load_field(units_txt).points_um.shape == (4, 3)
+
+        for name, body in (
+            ("dup.csv", "x,x,y,z,V\n0,9,0,0,1\n1,9,0,0,1\n0,9,1,0,1\n0,9,0,1,1\n"),
+            ("comsol_dup.csv", "% x, x, y, z, V\n0,9,0,0,1\n1,9,0,0,1\n0,9,1,0,1\n0,9,0,1,1\n"),
+        ):
+            p = tmp_path / name
+            p.write_text(body, encoding="utf-8")
+            with pytest.raises(ValueError, match="ambiguous"):
+                load_field(p)
+
+    def test_d8_d23_d24_d25_d26_hardening_guards(self) -> None:
+        # D8: Shannon validate_k rejects bool.
+        with pytest.raises(TypeError):
+            shannon_mod.shannon_max_charge_uC(1e-2, cast(Any, True))
+
+        # D23: Interval contains rejects bool; __pow__ accepts np.integer and guards overflow.
+        with pytest.raises(TypeError):
+            Interval(0.0, 2.0).contains(cast(Any, True))
+        assert (Interval(1.0, 2.0) ** cast(Any, np.int64(2))) == Interval(1.0, 4.0)
+        assert Interval(1e200, 2e200).square().high == math.inf
+
+        # D24: Thermal rejects inf/nan cells_per_radius and bool scalars.
+        with pytest.raises(ValueError, match="cells_per_radius"):
+            thermal_mod.pennes_transient_sphere(
+                1e-3, 500.0, np.array([1.0]), cells_per_radius=cast(Any, math.inf)
+            )
+        with pytest.raises(TypeError):
+            thermal_mod.pennes_transient_sphere(
+                cast(Any, True), 500.0, np.array([1.0])
+            )
+        with pytest.raises(TypeError):
+            thermal_mod.pennes_steady_state_sphere(cast(Any, True), 500.0)
+        with pytest.raises(TypeError):
+            thermal_mod.resolved_tau(cast(Any, True))
+
+        # D25: fit_weiss rejects non-finite inputs before LAPACK.
+        with pytest.raises(ValueError, match="finite"):
+            sd_mod.fit_weiss(np.array([100.0, math.nan, 400.0]), np.array([10.0, 5.0, 3.0]))
+        with pytest.raises(ValueError, match="finite"):
+            sd_mod.fit_weiss(np.array([100.0, 200.0, 400.0]), np.array([10.0, math.inf, 3.0]))
+
+        # D26: TransientResult rejects non-finite potentials directly.
+        with pytest.raises(ValueError, match="resting_potential_V"):
+            transient.TransientResult(
+                current_uA=-100.0,
+                pulse_width_us=200.0,
+                area_cm2=1e-3,
+                access_voltage_V=-0.2,
+                peak_potential_V=-0.5,
+                max_polarisation_V=0.3,
+                resting_potential_V=math.nan,
+                samples_in_access_estimate=2,
+                sample_interval_us=1.0,
+            )
 

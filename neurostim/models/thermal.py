@@ -83,6 +83,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ..geometry.base import _coerce_float, _is_bool_scalar
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..geometry.base import Electrode
 
@@ -365,6 +367,8 @@ def pennes_steady_state_sphere(
         Distances inside the source radius are rejected -- the solution is only valid
         in the tissue outside it.
     """
+    power_W = _coerce_float("power_W", power_W)
+    source_radius_um = _coerce_float("source_radius_um", source_radius_um)
     if power_W < 0 or not math.isfinite(power_W):
         raise ValueError(f"power_W must be finite and >= 0, got {power_W!r}")
     if not math.isfinite(source_radius_um) or source_radius_um <= 0:
@@ -376,6 +380,8 @@ def pennes_steady_state_sphere(
     kappa = tissue.thermal_conductivity_W_per_mK
     L = tissue.thermal_penetration_depth_m
 
+    if distance_um is not None and _is_bool_scalar(distance_um):
+        raise TypeError(f"distance_um must be a real number, not bool ({distance_um!r})")
     r = a if distance_um is None else np.asarray(distance_um, dtype=float) * 1e-6
     if np.any(np.isnan(r)):
         raise ValueError("distance_um must not contain NaN")
@@ -462,10 +468,13 @@ def pennes_transient_sphere(
         raise ValueError("times_s must contain only finite values >= 0")
     if np.any(times < 0):
         raise ValueError("times_s must be >= 0")
-    if isinstance(cells_per_radius, bool) or cells_per_radius < 4:
-        raise ValueError(f"cells_per_radius must be >= 4, got {cells_per_radius!r}")
-    if isinstance(max_cells, bool) or not isinstance(max_cells, int | np.integer) or max_cells < 2:
+    cells_val = _coerce_float("cells_per_radius", cells_per_radius)
+    if not math.isfinite(cells_val) or cells_val < 4:
+        raise ValueError(f"cells_per_radius must be finite and >= 4, got {cells_per_radius!r}")
+    if _is_bool_scalar(max_cells) or not isinstance(max_cells, int | np.integer) or max_cells < 2:
         raise ValueError(f"max_cells must be an integer >= 2, got {max_cells!r}")
+    power_W = _coerce_float("power_W", power_W)
+    source_radius_um = _coerce_float("source_radius_um", source_radius_um)
     if power_W < 0 or not math.isfinite(power_W):
         raise ValueError(f"power_W must be finite and >= 0, got {power_W!r}")
     if not math.isfinite(source_radius_um) or source_radius_um <= 0:
@@ -483,14 +492,16 @@ def pennes_transient_sphere(
     L = tissue.thermal_penetration_depth_m
     if domain_extent_factor is None:
         domain_extent_factor = 400.0 if math.isinf(L) else 12.0
-    elif domain_extent_factor <= 0 or not math.isfinite(domain_extent_factor):
-        raise ValueError(
-            f"domain_extent_factor must be finite and > 0, got {domain_extent_factor!r}"
-        )
+    else:
+        domain_extent_factor = _coerce_float("domain_extent_factor", domain_extent_factor)
+        if domain_extent_factor <= 0 or not math.isfinite(domain_extent_factor):
+            raise ValueError(
+                f"domain_extent_factor must be finite and > 0, got {domain_extent_factor!r}"
+            )
     extent = domain_extent_factor * (a if math.isinf(L) else L)
 
-    dr = a / cells_per_radius
-    effective_cells = float(cells_per_radius)
+    dr = a / cells_val
+    effective_cells = cells_val
     n = round(extent / dr) + 1
     if n > max_cells:
         # Loudly: the clamp used to be silent, and it is why a larger
@@ -584,9 +595,10 @@ def resolved_tau(cells_per_radius: float) -> float:
     floor of 0.003 where the time step, not the grid, takes over (-1.66 % with 40 cells,
     -1.23 % with 80). Below it :func:`pennes_transient_sphere` warns (ledger 171).
     """
-    if not math.isfinite(cells_per_radius) or cells_per_radius <= 0:
+    cells = _coerce_float("cells_per_radius", cells_per_radius)
+    if not math.isfinite(cells) or cells <= 0:
         raise ValueError(f"cells_per_radius must be finite and > 0, got {cells_per_radius!r}")
-    return max(0.01 * (20.0 / cells_per_radius) ** 2, 0.003)
+    return max(0.01 * (20.0 / cells) ** 2, 0.003)
 
 
 class ThermalResolutionWarning(UserWarning):

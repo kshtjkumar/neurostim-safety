@@ -296,6 +296,11 @@ def fit_weiss(
     """
     w = np.asarray(pulse_widths_us, dtype=float)
     i = np.asarray(thresholds_uA, dtype=float)
+    if w.ndim != 1 or i.ndim != 1:
+        raise ValueError(
+            f"pulse_widths_us and thresholds_uA must be 1-D arrays, "
+            f"got shapes {w.shape} and {i.shape}"
+        )
     if w.shape != i.shape:
         raise ValueError(
             f"pulse_widths_us and thresholds_uA must have the same shape, "
@@ -303,6 +308,8 @@ def fit_weiss(
         )
     if w.size < 2:
         raise ValueError("need at least 2 points to fit a strength-duration curve")
+    if not (np.all(np.isfinite(w)) and np.all(np.isfinite(i))):
+        raise ValueError("pulse_widths_us and thresholds_uA must contain only finite values")
     if np.any(w <= 0) or np.any(i <= 0):
         raise ValueError("pulse widths and thresholds must all be > 0")
     # One width gives the charge-duration line no slope to fit: polyfit returned numbers

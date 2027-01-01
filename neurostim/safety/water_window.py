@@ -62,6 +62,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from ..geometry.base import _coerce_float
 from ..materials import Material, WaterWindow, get_material
 from ..protocol import CHARGE_BALANCE_REL_TOLERANCE
 
@@ -562,6 +563,16 @@ def evaluate(
     sign = 1.0 if anodic_first else -1.0
     peak = resting_potential_V + sign * excursion
 
+    if return_overshoot_fraction is not None:
+        return_overshoot_fraction = _coerce_float(
+            "return_overshoot_fraction", return_overshoot_fraction
+        )
+        if not math.isfinite(return_overshoot_fraction) or return_overshoot_fraction < 0.0:
+            raise ValueError(
+                f"return_overshoot_fraction must be finite and >= 0, "
+                f"got {return_overshoot_fraction!r}"
+            )
+
     drift = None
     balanced = False
     overshoot_frac = 0.0
@@ -575,7 +586,7 @@ def evaluate(
             # What assess() passes for a balanced waveform: a drift clause with no DC.
             net_dc_current_uA = 0.0
         elif return_overshoot_fraction is not None:
-            overshoot_frac = max(0.0, return_overshoot_fraction)
+            overshoot_frac = return_overshoot_fraction
         elif leading_uC > 0.0 and recovered_charge_uC > leading_uC:
             overshoot_frac = recovered_charge_uC / leading_uC - 1.0
     elif return_overshoot_fraction is not None and return_overshoot_fraction > 0.0:

@@ -40,11 +40,12 @@ which excludes 0.3 (ledger 26). A result the floats represent exactly -- checked
 from __future__ import annotations
 
 import math
+import numbers
 import operator
 from dataclasses import dataclass
 from fractions import Fraction
 
-from .geometry.base import _coerce_float
+from .geometry.base import _coerce_float, _is_bool_scalar
 
 
 @dataclass(frozen=True)
@@ -123,7 +124,8 @@ class Interval:
 
     def contains(self, value: float) -> bool:
         """Whether a value lies inside the interval."""
-        return self.low <= value <= self.high
+        val = _coerce_float("value", value)
+        return self.low <= val <= self.high
 
     def overlaps(self, other: Interval) -> bool:
         """Whether two intervals intersect."""
@@ -194,11 +196,16 @@ class Interval:
 
     def __pow__(self, exponent: int) -> Interval:
         """A non-negative integer power, with the dependency of the factors respected."""
-        if isinstance(exponent, bool) or not isinstance(exponent, int) or exponent < 0:
+        if (
+            _is_bool_scalar(exponent)
+            or not isinstance(exponent, numbers.Integral)
+            or exponent < 0
+        ):
             raise ValueError(f"only non-negative integer powers, got {exponent!r}")
-        if exponent == 0:
+        exp = int(exponent)
+        if exp == 0:
             return Interval.exact(1.0)
-        return self._power(exponent)
+        return self._power(exp)
 
     def _power(self, exponent: int) -> Interval:
         """Odd powers are monotone, so the ends map to the ends; an even power of an
@@ -206,7 +213,10 @@ class Interval:
         even = exponent % 2 == 0
 
         def raised(x: float, *, down: bool) -> float:
-            value = x**exponent
+            try:
+                value = x**exponent
+            except OverflowError:
+                return math.inf if (even or x >= 0.0) else -math.inf
             if not math.isfinite(value) or Fraction(x) ** exponent == Fraction(value):
                 return value
             stepped = math.nextafter(value, -math.inf if down else math.inf)
