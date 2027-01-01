@@ -8,7 +8,7 @@ free preprint). **Not yet submitted.**
 |---|---|
 | `manuscript_draft.docx` | Submission-ready Word manuscript on Elsevier's official v6 template (`softwarex-osp-template.docx`), scrubbed of vendor metadata/Purview labels, with `Caption` style, `C1`–`C8` metadata, and Figs. 1–2 embedded. |
 | `manuscript_draft.pdf` | Standalone PDF with 100 % embedded TrueType Unicode fonts (`DejaVuSans` / `DejaVuSansMono`), deterministic metadata, and page numbers (arXiv PDF preflight ready). |
-| `manuscript_draft.md` | Canonical Markdown source synced to `v0.16.1` (~100-word abstract, sequential Crossref-verified references `[1]–[19]`, Section 4.1 limitations, affiliation, email, and ORCID `0009-0005-4185-7822`). |
+| `manuscript_draft.md` | Canonical Markdown source synced to `v0.16.1` (~100-word abstract, sequential Crossref-verified references `[1]–[22]`, Section 4.1 limitations, affiliation, email, and ORCID `0009-0005-4185-7822`). |
 | `build_manuscript.py` | Rebuilds `manuscript_draft.docx` and `manuscript_draft.pdf` from `manuscript_draft.md` (`python-docx`, `reportlab`, `pillow`, and Matplotlib's bundled DejaVu TTFs). |
 | `cover_letter_draft.md` | Finalized cover letter aligned with `v0.16.1` metrics and AI disclosure. |
 | `SUBMISSION_CHECKLIST.md` | Completed pre-submission verification and remaining push/Zenodo/upload steps. |

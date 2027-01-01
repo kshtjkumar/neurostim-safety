@@ -12,7 +12,21 @@ PNG next to this script; opens nothing.
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
+
+if "SOURCE_DATE_EPOCH" not in os.environ:
+    try:
+        _epoch = subprocess.check_output(
+            ["git", "log", "-1", "--format=%ct"],
+            cwd=Path(__file__).resolve().parent,
+            text=True,
+        ).strip()
+        if _epoch.isdigit():
+            os.environ["SOURCE_DATE_EPOCH"] = _epoch
+    except Exception:
+        os.environ["SOURCE_DATE_EPOCH"] = "1767312000"
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt

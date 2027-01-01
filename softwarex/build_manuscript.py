@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 import zipfile
 from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -163,11 +164,24 @@ def _scrub_docx_package(target: Path) -> None:
                 ct.remove(el)
         entries[ct_key] = ET.tostring(ct, encoding="utf-8", xml_declaration=True)
 
-    # 4. Clear template Company ("Reed Elsevier") in docProps/app.xml.
+    # 4. Scrub template app properties (Company, TitlesOfParts, DocSecurity, stale counts).
     app_key = "docProps/app.xml"
     if app_key in entries:
         app_txt = entries[app_key].decode("utf-8")
         app_txt = re.sub(r"<Company>.*?</Company>", "<Company></Company>", app_txt, flags=re.S)
+        app_txt = app_txt.replace("SoftwareX_article_template.docx", DOC_TITLE)
+        app_txt = re.sub(
+            r"<DocSecurity>.*?</DocSecurity>", "<DocSecurity>0</DocSecurity>", app_txt, flags=re.S
+        )
+        for tag in (
+            "Pages",
+            "Words",
+            "Characters",
+            "CharactersWithSpaces",
+            "Lines",
+            "Paragraphs",
+        ):
+            app_txt = re.sub(rf"<{tag}>.*?</{tag}>", "", app_txt, flags=re.S)
         entries[app_key] = app_txt.encode("utf-8")
 
     # 5. Rewrite zip without dropped template parts.
@@ -218,6 +232,9 @@ def build_docx(parts: list[tuple[str, object]], target: Path) -> None:
     cp.subject = DOC_SUBJECT
     cp.keywords = DOC_KEYWORDS
     cp.comments = ""
+    stamp = datetime(2027, 1, 2, tzinfo=timezone.utc)
+    cp.created = stamp
+    cp.modified = stamp
 
     sub_map = {"₂": "2", "₅": "5"}
 
@@ -379,8 +396,8 @@ def build_pdf(parts: list[tuple[str, object]], target: Path) -> None:
         parent=ss["BodyText"],
         fontName="DejaVuSans",
         fontSize=9.0,
-        leading=12.4,
-        spaceAfter=4.5,
+        leading=12.0,
+        spaceAfter=4.2,
     )
     bullet_style = ParagraphStyle(
         "bullet",
@@ -393,11 +410,11 @@ def build_pdf(parts: list[tuple[str, object]], target: Path) -> None:
     ref_style = ParagraphStyle(
         "ref",
         parent=body,
-        fontSize=8.0,
-        leading=10.1,
+        fontSize=7.4,
+        leading=8.9,
         leftIndent=18,
         firstLineIndent=-18,
-        spaceAfter=2.1,
+        spaceAfter=1.1,
     )
     small = ParagraphStyle(
         "small",
@@ -520,8 +537,8 @@ def build_pdf(parts: list[tuple[str, object]], target: Path) -> None:
         pagesize=A4,
         leftMargin=20 * mm,
         rightMargin=20 * mm,
-        topMargin=17 * mm,
-        bottomMargin=17 * mm,
+        topMargin=16 * mm,
+        bottomMargin=16 * mm,
         title=DOC_TITLE,
         author=DOC_AUTHOR,
         subject=DOC_SUBJECT,
