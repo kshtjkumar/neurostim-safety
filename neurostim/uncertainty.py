@@ -44,6 +44,8 @@ import operator
 from dataclasses import dataclass
 from fractions import Fraction
 
+from .geometry.base import _coerce_float
+
 
 @dataclass(frozen=True)
 class Interval:
@@ -53,11 +55,15 @@ class Interval:
     high: float
 
     def __post_init__(self) -> None:
-        if math.isnan(self.low) or math.isnan(self.high):
-            raise ValueError(f"Interval bounds must not be NaN, got [{self.low}, {self.high}]")
-        if self.high < self.low:
+        low = _coerce_float("low", self.low)
+        high = _coerce_float("high", self.high)
+        object.__setattr__(self, "low", low)
+        object.__setattr__(self, "high", high)
+        if math.isnan(low) or math.isnan(high):
+            raise ValueError(f"Interval bounds must not be NaN, got [{low}, {high}]")
+        if high < low:
             raise ValueError(
-                f"Interval high ({self.high}) must be >= low ({self.low})"
+                f"Interval high ({high}) must be >= low ({low})"
             )
 
     # --- constructors ---------------------------------------------------------
@@ -70,6 +76,9 @@ class Interval:
     @classmethod
     def from_mean_sd(cls, mean: float, sd: float, k: float = 1.0) -> Interval:
         """``mean +/- k*sd``. ``k=1`` is roughly 68 % for a normal spread, ``k=2`` 95 %."""
+        mean = _coerce_float("mean", mean)
+        sd = _coerce_float("sd", sd)
+        k = _coerce_float("k", k)
         if not math.isfinite(sd) or sd < 0:
             raise ValueError(f"sd must be finite and >= 0, got {sd!r}")
         # Its own message: a negative k used to fail on bound ordering (ledger 31).
@@ -123,12 +132,16 @@ class Interval:
     # --- arithmetic -----------------------------------------------------------
 
     def _binary(self, other, op) -> Interval:
-        pairs = (
-            [(a, b) for a in (self.low, self.high) for b in (other.low, other.high)]
-            if isinstance(other, Interval)
-            else [(self.low, other), (self.high, other)]
-        )
+        if isinstance(other, Interval):
+            pairs = [(a, b) for a in (self.low, self.high) for b in (other.low, other.high)]
+        else:
+            scalar = _coerce_float("operand", other)
+            pairs = [(self.low, scalar), (self.high, scalar)]
         results = [(op(a, b), a, b) for a, b in pairs]
+        if any(math.isnan(item[0]) for item in results):
+            raise ValueError(
+                f"interval operation {op.__name__} produced NaN for {self} and {other}"
+            )
         low = min(results, key=lambda item: item[0])
         high = max(results, key=lambda item: item[0])
         return Interval(
@@ -181,7 +194,7 @@ class Interval:
 
     def __pow__(self, exponent: int) -> Interval:
         """A non-negative integer power, with the dependency of the factors respected."""
-        if not isinstance(exponent, int) or exponent < 0:
+        if isinstance(exponent, bool) or not isinstance(exponent, int) or exponent < 0:
             raise ValueError(f"only non-negative integer powers, got {exponent!r}")
         if exponent == 0:
             return Interval.exact(1.0)
@@ -190,12 +203,18 @@ class Interval:
     def _power(self, exponent: int) -> Interval:
         """Odd powers are monotone, so the ends map to the ends; an even power of an
         interval spanning zero has zero as its minimum. Both ends rounded outward."""
+        even = exponent % 2 == 0
 
         def raised(x: float, *, down: bool) -> float:
             value = x**exponent
             if not math.isfinite(value) or Fraction(x) ** exponent == Fraction(value):
                 return value
-            return math.nextafter(value, -math.inf if down else math.inf)
+            stepped = math.nextafter(value, -math.inf if down else math.inf)
+            # Even powers are non-negative: when x**exponent underflows to 0.0, keep the
+            # lower bound at 0.0 rather than stepping to -5e-324.
+            if even and down:
+                return max(0.0, stepped)
+            return stepped
 
         if exponent % 2:
             return Interval(raised(self.low, down=True), raised(self.high, down=False))

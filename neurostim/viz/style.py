@@ -196,12 +196,15 @@ def save_publication(
     written: list[Path] = []
     with mpl.rc_context({"svg.hashsalt": _repro.SVG_HASH_SALT}):
         for fmt in formats:
-            out = base.with_name(f"{base.name}.{fmt}")
-            if fmt in ("tif", "tiff"):
+            fmt_norm = fmt.strip().lower().lstrip(".")
+            out = base.with_name(f"{base.name}.{fmt_norm}")
+            if fmt_norm in ("tif", "tiff"):
                 _save_tiff(fig, out, dpi)
             else:
-                metadata = _repro.VECTOR_METADATA.get(fmt)
-                fig.savefig(out, format=fmt, dpi=dpi, bbox_inches="tight", metadata=metadata)
+                metadata = _repro.VECTOR_METADATA.get(fmt_norm)
+                fig.savefig(
+                    out, format=fmt_norm, dpi=dpi, bbox_inches="tight", metadata=metadata
+                )
             written.append(out)
     if close:
         plt.close(fig)

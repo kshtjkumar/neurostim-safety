@@ -255,7 +255,7 @@ class SafetyWindow(QMainWindow):
         self.policy = QComboBox()
         self.policy.addItems(["conservative", "nominal", "optimistic"])
         self.sigma = _spin(0.01, 5.0, 0.35, decimals=3)
-        self.compliance = _spin(0.0, 500.0, 10.0, decimals=2)
+        self.compliance = _spin(0.01, 500.0, 10.0, decimals=2)
         self.use_compliance = QCheckBox("Check compliance voltage")
         self.use_compliance.setChecked(True)
         s_form.addRow("Shannon k", self.k_value)

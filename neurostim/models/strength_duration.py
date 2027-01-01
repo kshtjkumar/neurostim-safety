@@ -77,7 +77,7 @@ def lapicque_threshold_uA(
     w = np.asarray(pulse_width_us, dtype=float)
     if np.any(w <= 0):
         raise ValueError("pulse_width_us must be > 0")
-    result = rheobase_uA / (1.0 - np.exp(-w / membrane_tau_us))
+    result = rheobase_uA / (-np.expm1(-w / membrane_tau_us))
     return float(result) if np.isscalar(pulse_width_us) else result
 
 
@@ -337,13 +337,19 @@ def fit_weiss(
     residual = float(np.sum((charge - (slope * w + intercept)) ** 2))
 
     # Ordinary least-squares covariance, s^2 (X^T X)^-1 with n - 2 degrees of freedom,
-    # and the chronaxie's by the delta method on intercept / slope (ledger 37).
+    # computed via QR on scaled widths to preserve conditioning, and the chronaxie's by
+    # the delta method on intercept / slope (ledger 37).
     dof = int(w.size) - 2
     rheobase_se = chronaxie_se = None
     if dof >= 1:
-        design = np.column_stack([w, np.ones_like(w)])
-        cov = residual / dof * np.linalg.inv(design.T @ design)
-        var_s, var_b, cov_sb = cov[0, 0], cov[1, 1], cov[0, 1]
+        w_scale = float(np.max(w))
+        design_scaled = np.column_stack([w / w_scale, np.ones_like(w)])
+        r_mat = np.linalg.qr(design_scaled, mode="r")
+        r_inv = np.linalg.inv(r_mat)
+        cov_scaled = (residual / dof) * (r_inv @ r_inv.T)
+        var_s = max(float(cov_scaled[0, 0]) / w_scale**2, 0.0)
+        var_b = max(float(cov_scaled[1, 1]), 0.0)
+        cov_sb = float(cov_scaled[0, 1]) / w_scale
         rheobase_se = float(math.sqrt(var_s))
         var_c = (
             var_b / slope**2
@@ -398,13 +404,13 @@ def fit_lapicque(
         seed_rheobase, seed_tau = float(slope), float(np.min(w)) * INTERCEPT_RESOLUTION
 
     def model(width, rheobase, tau):
-        return rheobase / (1.0 - np.exp(-width / tau))
+        return rheobase / (-np.expm1(-width / tau))
 
     params, pcov = curve_fit(
         model,
         w,
         i,
-        p0=[seed_rheobase, seed_tau],
+        p0=[max(seed_rheobase, 1e-12), max(seed_tau, 1e-12)],
         bounds=([1e-12, 1e-12], [np.inf, np.inf]),
         maxfev=max_iter * 10,
         # Relative weighting: threshold noise is proportional to the threshold, so the

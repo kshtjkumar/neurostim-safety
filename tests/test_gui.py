@@ -764,3 +764,25 @@ def test_the_pdf_prints_the_digest_on_one_line(tmp_path, monkeypatch, worst):
         ["pdftotext", "-layout", str(out), "-"], capture_output=True, text=True, check=True
     ).stdout
     assert any(digest in line for line in text.splitlines())
+
+
+class TestLargeElectrodeAndComplianceSpinbox:
+    """D18: compliance spinbox cannot go to 0.0 V, and large electrodes plot cleanly."""
+
+    def test_compliance_spinbox_minimum_is_strictly_positive(self, window):
+        assert window.compliance.minimum() > 0.0
+        window.compliance.setValue(0.0)
+        assert window.compliance.value() > 0.0
+
+    def test_large_disc_recomputes_and_plots_without_error(self, window):
+        window.shape_combo.setCurrentText("Disc")
+        window._dimension_widgets["diameter_um"].setValue(15000.0)
+        window.recompute()
+        assert window.headline.text() != "Invalid input", window.detail.toPlainText()
+        assert window._calc is not None
+        from neurostim.viz.plots import safety_summary
+
+        fig, _ = safety_summary(window._calc)
+        import matplotlib.pyplot as plt
+
+        plt.close(fig)

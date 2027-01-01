@@ -183,6 +183,11 @@ def fit_current_distance(
     """
     r = np.asarray(distances_um, dtype=float)
     i = np.asarray(thresholds_uA, dtype=float)
+    if r.ndim != 1 or i.ndim != 1:
+        raise ValueError(
+            f"distances_um and thresholds_uA must be 1-D arrays, "
+            f"got shapes {r.shape} and {i.shape}"
+        )
     if r.shape != i.shape:
         raise ValueError(
             f"distances_um and thresholds_uA must have the same shape, "
@@ -191,8 +196,17 @@ def fit_current_distance(
     min_points = 2 if fit_offset else 1
     if r.size < min_points:
         raise ValueError(f"need at least {min_points} points to fit")
+    if not (np.all(np.isfinite(r)) and np.all(np.isfinite(i))):
+        raise ValueError("distances_um and thresholds_uA must contain only finite values")
     if np.any(r < 0) or np.any(i <= 0):
         raise ValueError("distances must be >= 0 and thresholds > 0")
+    if fit_offset and np.unique(r).size < 2:
+        raise ValueError(
+            f"need at least 2 distinct distances to fit with an offset, "
+            f"got {np.unique(r).size}"
+        )
+    if not fit_offset and not np.any(r > 0):
+        raise ValueError("need at least one distance > 0 to fit k without an offset")
 
     r2_mm2 = (r * 1e-3) ** 2
     if fit_offset:

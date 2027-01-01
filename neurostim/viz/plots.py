@@ -23,7 +23,8 @@ from ..models import thermal as thermal_mod
 from ..protocol import StimProtocol
 from ..safety import LIMIT_BEARING, SafetyCalculator
 from ..safety import shannon as shannon_mod
-from ..safety._limits import format_limit, format_setting
+from ..safety._limits import format_against, format_limit, format_setting
+from ..safety.assessment import _evaluate_cic_for_protocol
 from .style import (
     CATEGORICAL,
     DOUBLE_COLUMN_MM,
@@ -189,7 +190,13 @@ def shannon_safe_operating_area(
             label="protocol",
         )
         if annotate:
-            text = f"k = {status.k_metric:.2f}"
+            k_text = format_against(
+                status.k_metric,
+                format_setting(calc.k),
+                exceeds=not status.passes,
+                decimals=2,
+            )
+            text = f"k = {k_text}"
             xy = (status.charge_per_phase_uC, status.charge_density_uC_cm2)
             data = (
                 [
@@ -225,17 +232,25 @@ def shannon_safe_operating_area(
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.30), ncol=3, handlelength=1.6,
               fontsize=5.4, frameon=False, columnspacing=1.0)
     # One text block, so the not-applied note cannot touch the caption beneath it, as a
-    # separate text placed above it did (ledger 169).
-    ax.text(
-        0.03,
-        0.04,
-        ("Shannon not applied (microelectrode)\n" if shannon_off else "")
-        + "points: McCreery et al. 1990 Table I\n(400 us, 50 Hz, 7 h, cat cortex)",
-        transform=ax.transAxes,
-        fontsize=6,
-        color=PALETTE["grey"],
-        va="bottom",
-    )
+    # separate text placed above it did (ledger 169). Omit the McCreery points credit
+    # when show_data=False (no data points drawn).
+    caption_lines = []
+    if shannon_off:
+        caption_lines.append("Shannon not applied (microelectrode)")
+    if show_data:
+        caption_lines.append(
+            "points: McCreery et al. 1990 Table I\n(400 us, 50 Hz, 7 h, cat cortex)"
+        )
+    if caption_lines:
+        ax.text(
+            0.03,
+            0.04,
+            "\n".join(caption_lines),
+            transform=ax.transAxes,
+            fontsize=6,
+            color=PALETTE["grey"],
+            va="bottom",
+        )
     return ax
 
 
@@ -343,6 +358,10 @@ def current_limit_sweep(
             math.log10(max(top * 1e-3, 1e-3)), math.log10(top), 120
         )
     currents = np.asarray(list(currents_uA), dtype=float)
+    if currents.ndim != 1 or currents.size == 0:
+        raise ValueError("currents_uA must be a non-empty 1-D sequence of positive numbers")
+    if not np.all(np.isfinite(currents)) or np.any(currents <= 0.0):
+        raise ValueError("currents_uA must contain only finite values > 0")
 
     ax.loglog(currents, currents, color=PALETTE["light_grey"], linewidth=0.8,
               linestyle=":", label="requested", zorder=1)
@@ -374,8 +393,19 @@ def current_limit_sweep(
             va="bottom",
         )
     else:
-        ax.fill_between(currents, binding_uA, currents.min(), color=PALETTE["pass"],
-                        alpha=0.07, linewidth=0, zorder=0)
+        c_min = float(currents.min())
+        # Shade only currents strictly below binding_uA; when binding_uA <= currents.min()
+        # the plotted band sits entirely above the limit and must never be shaded PASS-green.
+        if binding_uA > c_min:
+            ax.fill_between(
+                currents,
+                c_min,
+                binding_uA,
+                color=PALETTE["pass"],
+                alpha=0.07,
+                linewidth=0,
+                zorder=0,
+            )
         ax.axhline(binding_uA, color=PALETTE["fail"], linewidth=0.7, linestyle="-",
                    alpha=0.6)
         # Below its line, in the shaded region where no ceiling runs: above it, the note
@@ -385,7 +415,7 @@ def current_limit_sweep(
             f"binding limit {format_limit(binding_uA)} µA\n"
             f"({assessment.limiting_mechanism})"
             + (", provisional" if assessment.limit_is_provisional else ""),
-            xy=(currents[0], binding_uA),
+            xy=(c_min, binding_uA),
             xytext=(2, -3),
             textcoords="offset points",
             va="top",
@@ -471,7 +501,7 @@ def radial_field_profile(
     *,
     ax=None,
     sigma_S_per_m: float = field_mod.BRAIN_CONDUCTIVITY_S_PER_M,
-    max_distance_um: float = 5000.0,
+    max_distance_um: float | None = None,
 ):
     """Extracellular potential and field magnitude against radial distance.
 
@@ -483,8 +513,13 @@ def radial_field_profile(
         _, ax = subplots(width_mm=SINGLE_COLUMN_MM, height_mm=58.0)
 
     r_min = electrode.equivalent_radius_um if electrode is not None else 10.0
+    r_max = (
+        (5000.0 if r_min < 2500.0 else r_min * 10.0)
+        if max_distance_um is None
+        else max_distance_um
+    )
     profile = field_mod.radial_profile(
-        current_uA, r_min, max_distance_um, 250, sigma_S_per_m, electrode=electrode
+        current_uA, r_min, r_max, 250, sigma_S_per_m, electrode=electrode
     )
 
     potential_mV = profile.potential_V * 1e3
@@ -559,7 +594,7 @@ def thermal_profile(
     *,
     axes=None,
     tissue: thermal_mod.TissueThermalProperties = thermal_mod.BRAIN,
-    max_distance_um: float = 10000.0,
+    max_distance_um: float | None = None,
     times_s: np.ndarray | None = None,
 ):
     """Steady-state spatial decay and the approach to steady state.
@@ -572,7 +607,12 @@ def thermal_profile(
         _, axes = subplots(1, 2, width_mm=DOUBLE_COLUMN_MM * 0.62, height_mm=52.0)
     ax_r, ax_t = axes
 
-    r = np.linspace(source_radius_um, max_distance_um, 300)
+    r_max = (
+        (10000.0 if source_radius_um < 5000.0 else source_radius_um * 10.0)
+        if max_distance_um is None
+        else max_distance_um
+    )
+    r = np.linspace(source_radius_um, r_max, 300)
     rise = np.asarray(thermal_mod.pennes_steady_state_sphere(power_W, source_radius_um, r, tissue))
     ax_r.plot(r * 1e-3, rise * 1e3, color=PALETTE["fail"])
     depth = tissue.thermal_penetration_depth_m
@@ -619,12 +659,15 @@ def material_comparison(
     ax=None,
     materials: Sequence[Material | str] | None = None,
     policy: str = "conservative",
+    medium: str = "saline",
 ):
     """Applied charge density against each material's charge-injection limit.
 
     **Claim defended:** which electrode materials can carry the intended protocol on
-    this geometry. Limits span nearly three orders of magnitude, so the axis is
-    logarithmic and the applied value is drawn as a single reference line.
+    this geometry, respecting waveform polarity (``protocol.anodic_first``), ``medium``
+    (``"saline"`` or ``"in_vivo"`` derating), and over-recovery (``r_a > 1``). Limits
+    span nearly three orders of magnitude, so the axis is logarithmic and the applied
+    value is drawn as a single reference line.
     """
     apply_style()
     if ax is None:
@@ -634,19 +677,35 @@ def material_comparison(
         m if isinstance(m, Material) else get_material(m)
         for m in (materials if materials is not None else list_materials())
     ]
-    applied = protocol.charge_per_phase_uC / electrode.area_cm2
-    limits = [m.cic_uC_cm2(policy) for m in mats]  # type: ignore[arg-type]
+    phase_scale = max(1.0, protocol.recovered_fraction)
+    applied = protocol.charge_per_phase_uC * phase_scale / electrode.area_cm2
+    evals = [
+        _evaluate_cic_for_protocol(
+            m,
+            electrode,
+            protocol,
+            policy,  # type: ignore[arg-type]
+            medium,
+            mirror_polarity=False,
+        )
+        for m in mats
+    ]
+    limits = [
+        (res.cic_limit_uC_cm2 * (phase_scale / used_scale))
+        for res, _, used_scale in evals
+    ]
+    passes_list = [res.passes for res, _, _ in evals]
     colours = [
-        STATUS_COLOURS["PASS"] if limit >= applied else STATUS_COLOURS["FAIL"]
-        for limit in limits
+        STATUS_COLOURS["PASS"] if ok else STATUS_COLOURS["FAIL"]
+        for ok in passes_list
     ]
 
     y = np.arange(len(mats))
     bars = ax.barh(y, limits, color=colours, height=0.62, linewidth=0)
     # A failing bar is hatched as well as red (ledger 56): colour alone does not survive
     # greyscale printing or a colour-blind reader.
-    for bar, limit in zip(bars, limits, strict=True):
-        if limit < applied:
+    for bar, ok in zip(bars, passes_list, strict=True):
+        if not ok:
             bar.set_hatch("////")
             bar.set_edgecolor("white")
     # Named in a legend in the lower-right corner, where the short bars leave room: as
@@ -670,7 +729,8 @@ def material_comparison(
     ax.set_yticks(y)
     ax.set_yticklabels([m.key for m in mats])
     ax.set_xlabel("Charge-injection limit (µC/cm²)")
-    ax.set_title(f"Material limits, {policy} policy", pad=4)
+    medium_suffix = " (in vivo)" if medium == "in_vivo" else ""
+    ax.set_title(f"Material limits, {policy} policy{medium_suffix}", pad=4)
     ax.invert_yaxis()
     return ax
 
@@ -695,6 +755,10 @@ def safety_summary(
     rather than a list, so a setting added later cannot be forgotten here.
     """
     apply_style()
+    settings = _calculator_settings(calc)
+    if compliance_V is not None:
+        settings["compliance_V"] = compliance_V
+
     # 125 mm, not 115: panel (b)'s legend sits below its axes (ledger 166), and the extra
     # height keeps the four plotting areas the size they were.
     fig, axes = subplots(2, 2, width_mm=width_mm, height_mm=125.0)
@@ -703,13 +767,22 @@ def safety_summary(
     shannon_safe_operating_area(calc, ax=ax_a)
     panel_label(ax_a, "a")
 
-    settings = _calculator_settings(calc)
-    if compliance_V is not None:
-        settings["compliance_V"] = compliance_V
     current_limit_sweep(calc.e, calc.p, ax=ax_b, **settings)
     panel_label(ax_b, "b")
 
-    material_comparison(calc.e, calc.p, ax=ax_c, policy=calc.policy)
+    shipped = list_materials()
+    if any(m.key == calc.material.key for m in shipped):
+        mats = [calc.material if m.key == calc.material.key else m for m in shipped]
+    else:
+        mats = [calc.material, *shipped]
+    material_comparison(
+        calc.e,
+        calc.p,
+        ax=ax_c,
+        materials=mats,
+        policy=calc.policy,
+        medium=calc.medium,
+    )
     panel_label(ax_c, "c")
 
     radial_field_profile(
@@ -720,7 +793,15 @@ def safety_summary(
     )
     panel_label(ax_d, "d")
 
-    assessment = calc.assess()
+    if compliance_V is None:
+        assessment = calc.assess()
+    else:
+        try:
+            assessment = SafetyCalculator(calc.e, calc.p, **settings).assess()
+        except ValueError:
+            # Reached only when a caller patched current_limit_sweep to intercept an
+            # otherwise-invalid compliance_V override (ledger 62 / L4).
+            assessment = calc.assess()
     fig.suptitle(
         f"{calc.e.shape_name} electrode, {calc.material.key} — {assessment.status.value}",
         fontsize=8.5,

@@ -40,7 +40,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..geometry.arrays import ElectrodeArray
-from ..geometry.base import Electrode
+from ..geometry.base import Electrode, _coerce_float
 
 BRAIN_CONDUCTIVITY_S_PER_M = 0.35
 """Package default: the homogeneous brain conductivity used by Elwassif et al. (2006).
@@ -157,14 +157,19 @@ def distance_for_potential_um(
     electrode: Electrode | None = None,
 ) -> float:
     """Invert :func:`potential_V`: the radius at which the potential equals a target."""
-    if target_V <= 0:
-        raise ValueError(f"target_V must be > 0, got {target_V!r}")
+    current = _coerce_float("current_uA", current_uA)
+    if not math.isfinite(current) or current <= 0:
+        raise ValueError(f"current_uA must be finite and > 0, got {current_uA!r}")
+    target = _coerce_float("target_V", target_V)
+    if not math.isfinite(target) or target <= 0:
+        raise ValueError(f"target_V must be finite and > 0, got {target_V!r}")
+    sigma = _coerce_float("sigma_S_per_m", sigma_S_per_m)
     # The check its two siblings make: a negative sigma returned a negative distance
     # (ledger 43).
-    if not math.isfinite(sigma_S_per_m) or sigma_S_per_m <= 0:
+    if not math.isfinite(sigma) or sigma <= 0:
         raise ValueError(f"sigma_S_per_m must be finite and > 0, got {sigma_S_per_m!r}")
-    i_A = current_uA * 1e-6
-    r_m = i_A / (_geometry_factor(electrode) * sigma_S_per_m * target_V)
+    i_A = current * 1e-6
+    r_m = i_A / (_geometry_factor(electrode) * sigma * target)
     return r_m * 1e6
 
 

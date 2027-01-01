@@ -1,10 +1,95 @@
 # Changelog
 
-## 0.16.1 — 2027-01-01: packaging, CI and release hardening
+## 0.16.1 — 2027-01-01: pre-push audit fixes, packaging, CI and release hardening
 
-Patch release focused on packaging completeness, headless CI reliability, input scalar
-coercion, and release documentation. No computed safety numbers change.
+Patch release addressing packaging completeness, headless CI reliability, input scalar
+coercion, release documentation, and 27 defects (19 correctness/robustness fixes plus 8
+polish items, ledgers 207–225) found in a pre-push code audit.
 
+### Computed safety numbers and verdicts that move
+
+- **Single-pulse over-recovery water window (`r_a > 1`, `on_time_s < 1/f`, ledger 207):**
+  Single-pulse over-recovery now checks the Pulse-1 net return-phase excursion
+  `(r_a - 1) * (Q/A) / C_opp` against the opposite window edge. Example:
+  `DiscElectrode(500, "Pt")` at `1227.18 uA, 200 us, 1 Hz, 0.001 s, r_a = 5.0` moves
+  from Water window `CAUTION` (`ceiling 1472.62 uA`) to `FAIL` (`ceiling 245.44 uA`).
+- **Compliance boundary near `offset_cap_V` (ledger 208):** Back-solving compliance near
+  the DC-offset cap now supplies the additive floating-point plateau rather than raising
+  `LimitDidNotSettle` (`DiscElectrode(500, "Pt"), 100 uA, 200 us, 130 Hz, 1e8 s, r_a = 0.5,
+  compliance_V = 0.6 + 1e-8 V`), and a continuous unbalanced train at the exact cap
+  (`compliance_V = 0.6 V, I = 1e-15 uA, td = inf`) moves from `passes = True, ceiling = 0.0`
+  to `passes = False, ceiling = 0.0`.
+- **Over-recovery active and counter phase-charge limits (`r_a > 1`, ledgers 209–210):**
+  `Charge injection limit`, `Counter charge injection`, `Shannon criterion`, `Chronic
+  degradation`, and `Microelectrode charge/phase` now evaluate the larger phase charge
+  `max(1, r_a) * Q`, with active and counter CIC checking both leading and return phases
+  at each phase's own polarity and width and taking the tighter ceiling. Example:
+  anodic-first `DiscElectrode(300, "Pt")` counter at `r_a = 1.5` moves from `353.43 uA`
+  to `117.81 uA`; `RingElectrode(330, 270, "Pt")` at `r_a = 2.5` moves
+  `Microelectrode charge/phase` from `20.00 uA` to `8.00 uA`.
+- **Zero-recovery biphasic CIC and subnormal charge balance (ledger 211):**
+  `waveform="biphasic"` with `charge_recovery_ratio = 0.0` now marks active and counter
+  CIC `NOT_EVALUATED` (`max_current_cic_uA = None`, matching `monophasic`), and
+  `Charge balance` gates on `recovered_fraction == 0.0` so subnormal currents (e.g.
+  `5e-320 uA, r_a = 0.2`) remain `CAUTION` instead of flipping to `FAIL`.
+- **Validated envelope area check and conservative low-frequency Shannon (ledgers 212–213):**
+  `Validated envelope` now reports `CAUTION` (not `PASS`) when `electrode.area_cm2` lies
+  outside McCreery's `[0.01, 0.5] cm^2` range (updating the README worked example's
+  `Validated envelope` line to append `(+1 more)`). Frequencies at or below `50 Hz`
+  (conservative direction) no longer emit an empty-reason `Shannon criterion` `CAUTION`;
+  `validate_k` rejects `|k| > 300` with `ValueError`.
+- **Partial-pulse Butterwick pulse count (ledger 214):** `Current density` now uses
+  `math.ceil(protocol.n_pulses)` instead of `int(...)`, matching compliance and drift
+  timing. Example: `DiscElectrode(500, "Pt"), 200 us, 100 Hz, train_duration_s = 0.0199 s`
+  (`n_pulses = 2` instead of `1`) moves from `712.51 uA` to `504.72 uA`.
+- **Hemispherical counter separation reach (ledger 216):** `HemisphericalElectrode` now
+  uses its physical radius `a` (rather than equal-area disc radius `sqrt(2) * a`) when
+  validating counter separation.
+
+### Other fixes
+
+- **Materials, tabular I/O, FEM, PDF reports, and optional `[report]` extra (ledgers 215, 217–220, 222):**
+  - Coerced NumPy float scalars and rejected booleans in `MeasuredRange`, `WaterWindow`,
+    `ChronicThreshold`, and `with_measured_cic`; supported `Material`-typed
+    `counter_electrode.material` end to end.
+  - Deferred `reportlab` imports inside `neurostim/io/report.py` so `neurostim.io.tabular`,
+    `neurostim.io.fem`, and `neurostim.audit` work without `neurostim-safety[report]`.
+  - Enforced strict boolean parsing on `StimProtocol.anodic_first` and `protocol_from_dict`;
+    supported mixed-shape CSVs, numeric string cells, and blank/NaN optional columns in
+    `assess_batch` / `read_batch_csv` (while preserving ledger 52's `compliance_V = NaN -> ERROR`).
+  - XML-escaped all dynamic strings in ReportLab PDF paragraphs; fixed PDF `Charge recovery`,
+    sub-tolerance `Net DC`, `(not applied)` CIC labels, and counter-electrode provenance in
+    PDF and JSON outputs.
+  - Preserved COMSOL `%`-prefixed header lines (comma, tab, and whitespace `.txt`), rejected
+    case-duplicate columns and invalid `current_uA`/`step_um`, and mapped `QhullError` on
+    coplanar 3-D points to `ValueError` in `neurostim.io.fem`.
+- **Visualisation and GUI (ledger 221):**
+  - Updated `material_comparison` and `safety_summary` Panel (c) to honour `anodic_first`,
+    `medium`, `r_a > 1`, and custom `calc.material`, and kept `safety_summary` `suptitle`
+    consistent with `compliance_V` overrides.
+  - Prevented `current_limit_sweep` from shading unsafe currents above `binding_uA` in green
+    and validated non-empty positive `currents_uA`; expanded radial/thermal plot domains for
+    large electrodes (`>= 5000 um`); raised GUI `compliance` spinbox minimum from `0.0` to
+    `0.01 V`; added case-insensitive `save_publication` formats, `show_data=False` caption
+    filtering, near-threshold `k` formatting, and empty `current_sweep` columns.
+- **Audit reproducibility and provenance (ledger 223):**
+  - Bumped audit `PAYLOAD_VERSION` from `5` to `6` (`constants_v6` digests `water_window`
+    and `chronic_threshold` provenance flags and `material.dropped`, while keeping v1–v5
+    records verifiable); checked `original.digest_matches`, non-empty/complete `results`,
+    and strict `0 != False` in `audit.reproduces`; honoured `SOURCE_DATE_EPOCH` in
+    `audit.record`; normalised `-0.0` vs `+0.0` in digests; rejected malformed JSON and
+    overflowing timestamps cleanly; updated `paper.md` branch coverage (`85.8 % -> 84.77 %`)
+    and extended `scripts/provenance_audit.py` to check water-window and chronic-threshold
+    verification flags.
+- **Thermal, transient, interval, strength-duration, and defensive guards (ledgers 224–225):**
+  - Rejected non-finite `times_s`, `max_cells < 2`, and `NaN` steady-state distances in
+    `thermal.py`, and passed post-clamp effective `a / dr` to `resolved_tau(...)`.
+  - Made `transient.charge_injection_limit_uC_cm2` polarity-aware, validated trace shape,
+    finiteness, and nonzero `current_uA`, and excluded `t == pulse_start_us` from onset `V_a`.
+  - Floored even-power underflow at `0.0`, checked `NaN` symmetrically, and rejected `bool`
+    in `Interval`; used `-expm1(-w/tau)` and scaled `fit_weiss` covariance in
+    `strength_duration.py`; added overflow/bool/positive/uniqueness guards in `base.py`,
+    `arrays.py`, `field.py`, and `vta.py`.
 - **Packaging and CI:**
   - Fixed the weekly `Mutation` GitHub Actions workflow's headless Linux setup (installed
     `ttf-mscorefonts-installer` with font-cache refresh, `xvfb`, `poppler-utils`, and Qt

@@ -50,6 +50,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .geometry.base import _coerce_float
+
 
 @dataclass(frozen=True)
 class TransientResult:
@@ -64,6 +66,20 @@ class TransientResult:
     resting_potential_V: float
     samples_in_access_estimate: int
     sample_interval_us: float
+
+    def __post_init__(self) -> None:
+        current = _coerce_float("current_uA", self.current_uA)
+        pw = _coerce_float("pulse_width_us", self.pulse_width_us)
+        area = _coerce_float("area_cm2", self.area_cm2)
+        if not math.isfinite(current) or current == 0.0:
+            raise ValueError(f"current_uA must be finite and non-zero, got {self.current_uA!r}")
+        if not math.isfinite(pw) or pw <= 0.0:
+            raise ValueError(f"pulse_width_us must be finite and > 0, got {self.pulse_width_us!r}")
+        if not math.isfinite(area) or area <= 0.0:
+            raise ValueError(f"area_cm2 must be finite and > 0, got {self.area_cm2!r}")
+        object.__setattr__(self, "current_uA", current)
+        object.__setattr__(self, "pulse_width_us", pw)
+        object.__setattr__(self, "area_cm2", area)
 
     @property
     def access_resistance_ohm(self) -> float:
@@ -146,34 +162,55 @@ def analyse(
         The default of 2 % follows the usual practice of reading ``V_a`` immediately
         after onset, before appreciable interfacial charging.
     """
+    current_uA = _coerce_float("current_uA", current_uA)
+    pulse_width_us = _coerce_float("pulse_width_us", pulse_width_us)
+    area_cm2 = _coerce_float("area_cm2", area_cm2)
+    pulse_start_us = _coerce_float("pulse_start_us", pulse_start_us)
+    access_window_fraction = _coerce_float("access_window_fraction", access_window_fraction)
+
     t = np.asarray(time_us, dtype=float)
     v = np.asarray(voltage_V, dtype=float)
+    if t.ndim != 1 or v.ndim != 1:
+        raise ValueError(
+            f"time_us and voltage_V must be 1-D arrays, got shapes {t.shape} and {v.shape}"
+        )
     if t.shape != v.shape:
         raise ValueError(
             f"time_us and voltage_V must have the same shape, got {t.shape} and {v.shape}"
         )
     if t.size < 4:
         raise ValueError(f"need at least 4 samples, got {t.size}")
-    if pulse_width_us <= 0:
-        raise ValueError(f"pulse_width_us must be > 0, got {pulse_width_us!r}")
-    if area_cm2 <= 0:
-        raise ValueError(f"area_cm2 must be > 0, got {area_cm2!r}")
-    if not 0 < access_window_fraction < 1:
+    if not (np.all(np.isfinite(t)) and np.all(np.isfinite(v))):
+        raise ValueError("time_us and voltage_V must contain only finite values")
+    if np.any(np.diff(t) < 0):
+        raise ValueError("time_us must be sorted in non-decreasing order")
+    if not math.isfinite(current_uA) or current_uA == 0.0:
+        raise ValueError(f"current_uA must be finite and non-zero, got {current_uA!r}")
+    if not math.isfinite(pulse_width_us) or pulse_width_us <= 0:
+        raise ValueError(f"pulse_width_us must be finite and > 0, got {pulse_width_us!r}")
+    if not math.isfinite(area_cm2) or area_cm2 <= 0:
+        raise ValueError(f"area_cm2 must be finite and > 0, got {area_cm2!r}")
+    if not math.isfinite(pulse_start_us):
+        raise ValueError(f"pulse_start_us must be finite, got {pulse_start_us!r}")
+    if not math.isfinite(access_window_fraction) or not 0 < access_window_fraction < 1:
         raise ValueError(
-            f"access_window_fraction must be in (0, 1), got {access_window_fraction!r}"
+            f"access_window_fraction must be finite and in (0, 1), "
+            f"got {access_window_fraction!r}"
         )
 
     pre = t < pulse_start_us
     resting = float(np.mean(v[pre])) if np.any(pre) else 0.0
 
-    during = (t >= pulse_start_us) & (t <= pulse_start_us + pulse_width_us)
+    # Strictly after pulse_start_us so a sample recorded at the step boundary (still at
+    # resting potential before the hardware current step settles) does not dilute V_a.
+    during = (t > pulse_start_us) & (t <= pulse_start_us + pulse_width_us)
     if not np.any(during):
         raise ValueError(
             "no samples fall inside the pulse; check pulse_start_us and the time base"
         )
 
     access_end = pulse_start_us + access_window_fraction * pulse_width_us
-    access_mask = (t >= pulse_start_us) & (t <= access_end)
+    access_mask = (t > pulse_start_us) & (t <= access_end)
     n_access = int(np.count_nonzero(access_mask))
     if n_access == 0:
         # Trace too coarse to resolve the window; fall back to the first in-pulse sample.
@@ -210,17 +247,41 @@ def charge_injection_limit_uC_cm2(
 ) -> float:
     """Extrapolate this electrode's charge-injection limit from one measured pulse.
 
-    Scales the measured charge density by the ratio of available potential to the
-    polarisation actually produced, which assumes the interface stays linear between the
-    two. That assumption is good for a capacitive electrode and optimistic for a strongly
-    faradaic one, where the response flattens as reactions saturate.
+    Scales the measured charge density by the ratio of available potential (measured in
+    the polarity direction of the pulse excursion) to the polarisation actually produced,
+    which assumes the interface stays linear between the two. That assumption is good for
+    a capacitive electrode and optimistic for a strongly faradaic one, where the response
+    flattens as reactions saturate.
+
+    Raises ``ValueError`` when ``resting_potential_V`` already sits at or past
+    ``water_window_limit_V`` in the pulse's excursion direction, or when
+    ``water_window_limit_V`` lies on the opposite side of rest from the measured pulse.
 
     Measure at several charge densities and check the polarisation really is
     proportional before relying on a single-pulse extrapolation.
     """
+    water_window_limit_V = _coerce_float("water_window_limit_V", water_window_limit_V)
+    if not math.isfinite(water_window_limit_V):
+        raise ValueError(
+            f"water_window_limit_V must be finite, got {water_window_limit_V!r}"
+        )
     if result.max_polarisation_V <= 0:
         raise ValueError(
             "no polarisation was resolved in this transient; cannot extrapolate a limit"
         )
-    available = abs(water_window_limit_V - result.resting_potential_V)
+    excursion = result.peak_potential_V - result.resting_potential_V
+    if excursion == 0.0:
+        raise ValueError(
+            "peak_potential_V equals resting_potential_V; pulse polarity is undefined"
+        )
+    direction = 1.0 if excursion > 0.0 else -1.0
+    available = (water_window_limit_V - result.resting_potential_V) * direction
+    if available <= 0.0:
+        polarity = "anodic (+)" if direction > 0 else "cathodic (-)"
+        raise ValueError(
+            f"no headroom toward water_window_limit_V = {water_window_limit_V:+g} V from "
+            f"resting_potential_V = {result.resting_potential_V:+g} V for this {polarity} "
+            f"pulse (resting potential already violates the rail or the limit is on the "
+            f"opposite polarity)"
+        )
     return result.charge_density_uC_cm2 * available / result.max_polarisation_V

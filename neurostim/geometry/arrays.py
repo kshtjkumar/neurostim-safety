@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from .base import Electrode, _coerce_float
+from .base import Electrode, _coerce_float, _is_bool_scalar
 
 
 @dataclass(frozen=True)
@@ -136,9 +136,9 @@ def linear_array(
     axis: str = "z",
 ) -> ElectrodeArray:
     """Build an evenly spaced 1-D array of identical sites, e.g. a DBS lead."""
-    if n_sites < 1:
-        raise ValueError(f"n_sites must be >= 1, got {n_sites}")
-    _check_pitch(pitch_um)
+    if _is_bool_scalar(n_sites) or n_sites < 1:
+        raise ValueError(f"n_sites must be an integer >= 1, got {n_sites!r}")
+    pitch_um = _check_pitch(pitch_um)
     if axis not in ("x", "y", "z"):
         raise ValueError(f"axis must be x, y or z, got {axis!r}")
 
@@ -162,9 +162,9 @@ def grid_array(
     name: str = "grid array",
 ) -> ElectrodeArray:
     """Build a rectangular grid of identical sites in the x-y plane, e.g. a Utah array."""
-    if n_rows < 1 or n_cols < 1:
-        raise ValueError(f"n_rows and n_cols must be >= 1, got {n_rows}x{n_cols}")
-    _check_pitch(pitch_um)
+    if _is_bool_scalar(n_rows) or _is_bool_scalar(n_cols) or n_rows < 1 or n_cols < 1:
+        raise ValueError(f"n_rows and n_cols must be integers >= 1, got {n_rows!r}x{n_cols!r}")
+    pitch_um = _check_pitch(pitch_um)
 
     sites = tuple(
         ArraySite(
@@ -179,7 +179,9 @@ def grid_array(
     return ElectrodeArray(sites=sites, name=name)
 
 
-def _check_pitch(pitch_um: float) -> None:
-    """Finite and positive. ``pitch_um <= 0`` alone is False for NaN (ledger 28)."""
-    if not math.isfinite(pitch_um) or pitch_um <= 0:
+def _check_pitch(pitch_um: float) -> float:
+    """Finite and positive, rejecting booleans. ``pitch_um <= 0`` alone is False for NaN (ledger 28)."""
+    pitch = _coerce_float("pitch_um", pitch_um)
+    if not math.isfinite(pitch) or pitch <= 0:
         raise ValueError(f"pitch_um must be finite and > 0, got {pitch_um!r}")
+    return pitch

@@ -377,6 +377,8 @@ def pennes_steady_state_sphere(
     L = tissue.thermal_penetration_depth_m
 
     r = a if distance_um is None else np.asarray(distance_um, dtype=float) * 1e-6
+    if np.any(np.isnan(r)):
+        raise ValueError("distance_um must not contain NaN")
     if np.any(np.asarray(r) < a * (1 - 1e-12)):
         raise ValueError(
             f"distance_um must be >= source_radius_um ({source_radius_um:g} um); "
@@ -456,10 +458,14 @@ def pennes_transient_sphere(
     times = np.asarray(times_s, dtype=float)
     if times.ndim != 1 or times.size == 0:
         raise ValueError("times_s must be a non-empty 1-D array")
+    if not np.all(np.isfinite(times)):
+        raise ValueError("times_s must contain only finite values >= 0")
     if np.any(times < 0):
         raise ValueError("times_s must be >= 0")
-    if cells_per_radius < 4:
-        raise ValueError(f"cells_per_radius must be >= 4, got {cells_per_radius}")
+    if isinstance(cells_per_radius, bool) or cells_per_radius < 4:
+        raise ValueError(f"cells_per_radius must be >= 4, got {cells_per_radius!r}")
+    if isinstance(max_cells, bool) or not isinstance(max_cells, int | np.integer) or max_cells < 2:
+        raise ValueError(f"max_cells must be an integer >= 2, got {max_cells!r}")
     if power_W < 0 or not math.isfinite(power_W):
         raise ValueError(f"power_W must be finite and >= 0, got {power_W!r}")
     if not math.isfinite(source_radius_um) or source_radius_um <= 0:
@@ -484,6 +490,7 @@ def pennes_transient_sphere(
     extent = domain_extent_factor * (a if math.isinf(L) else L)
 
     dr = a / cells_per_radius
+    effective_cells = float(cells_per_radius)
     n = round(extent / dr) + 1
     if n > max_cells:
         # Loudly: the clamp used to be silent, and it is why a larger
@@ -497,8 +504,9 @@ def pennes_transient_sphere(
             ThermalResolutionWarning,
             stacklevel=2,
         )
-        n = max_cells
+        n = int(max_cells)
         dr = extent / (n - 1)
+        effective_cells = a / dr
     r = a + dr * np.arange(n)
 
     flux_in = power_W / (4.0 * math.pi * a**2)  # W/m^2 into the tissue at r = a
@@ -518,16 +526,17 @@ def pennes_transient_sphere(
 
     # The grid, not the step, limits the earliest samples (ledger 171): with 20 cells per
     # radius a sample reads -20 % at tau = alpha t / a^2 = 1e-3 and -67 % at 1e-4 against
-    # the analytic solution, low, which is the non-conservative direction.
-    tau_min = resolved_tau(cells_per_radius)
+    # the analytic solution, low, which is the non-conservative direction. Evaluate against
+    # the effective post-clamp grid resolution ``a / dr`` so clamped microelectrodes warn.
+    tau_min = resolved_tau(effective_cells)
     early = times[(times > 0) & (alpha * times / a**2 < tau_min)]
     if early.size:
         warnings.warn(
             f"{early.size} requested time(s) from {early.min():.3g} s lie below the resolved "
-            f"tau = alpha t / a^2 = {tau_min:.3g} for {cells_per_radius} cells per radius, "
+            f"tau = alpha t / a^2 = {tau_min:.3g} for {effective_cells:.3g} cells per radius, "
             f"where the rise reads low by more than about 1.5 % (-20 % at tau = 1e-3 with "
-            f"20 cells). Raise cells_per_radius (the threshold falls as its square, to "
-            f"0.003) or read these samples as lower bounds",
+            f"20 cells). Raise cells_per_radius/max_cells (the threshold falls as its square, "
+            f"to 0.003) or read these samples as lower bounds",
             ThermalResolutionWarning,
             stacklevel=2,
         )
@@ -567,7 +576,7 @@ STEP_FRACTION = 0.01
 """Backward-Euler step as a fraction of ``t + t0`` in :func:`pennes_transient_sphere`."""
 
 
-def resolved_tau(cells_per_radius: int) -> float:
+def resolved_tau(cells_per_radius: float) -> float:
     """Earliest ``tau = alpha t / a^2`` the transient resolves to about 1.5 %.
 
     ``0.01 (20 / cells_per_radius)^2``, measured against the analytic unperfused solution
@@ -575,6 +584,8 @@ def resolved_tau(cells_per_radius: int) -> float:
     floor of 0.003 where the time step, not the grid, takes over (-1.66 % with 40 cells,
     -1.23 % with 80). Below it :func:`pennes_transient_sphere` warns (ledger 171).
     """
+    if not math.isfinite(cells_per_radius) or cells_per_radius <= 0:
+        raise ValueError(f"cells_per_radius must be finite and > 0, got {cells_per_radius!r}")
     return max(0.01 * (20.0 / cells_per_radius) ** 2, 0.003)
 
 
