@@ -21,6 +21,7 @@ file it wrote.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, cast
 
@@ -28,6 +29,7 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 
 from .. import _repro
+from ..geometry.base import _coerce_float
 
 MM = 1.0 / 25.4
 """Millimetres to inches, for journal column widths."""
@@ -163,11 +165,19 @@ IMAGE_EXTENSIONS = frozenset({"svg", "pdf", "tif", "tiff", "png", "eps", "ps", "
 """Suffixes :func:`save_publication` treats as a format to replace, not part of the name."""
 
 
+def _coerce_dpi(dpi: float) -> int | float:
+    """Coerce ``dpi`` (including NumPy integer/float scalars) to a positive builtin number."""
+    dpi_f = _coerce_float("dpi", dpi)
+    if not math.isfinite(dpi_f) or dpi_f <= 0.0:
+        raise ValueError(f"dpi must be finite and > 0, got {dpi!r}")
+    return int(dpi_f) if dpi_f.is_integer() else dpi_f
+
+
 def save_publication(
     fig: plt.Figure,
     path: str | Path,
     *,
-    dpi: int = 600,
+    dpi: int | float = 600,
     formats: tuple[str, ...] = ("svg", "pdf", "tiff"),
     close: bool = False,
 ) -> list[Path]:
@@ -188,37 +198,47 @@ def save_publication(
     per-process ``uuid4``, matplotlib's own version is kept out of the file, and the
     embedded date follows ``SOURCE_DATE_EPOCH`` when it is set. See :mod:`neurostim._repro`.
     """
+    dpi_val = _coerce_dpi(dpi)
     base = Path(path)
     if base.suffix.lower().lstrip(".") in IMAGE_EXTENSIONS:
         base = base.with_suffix("")
     base.parent.mkdir(parents=True, exist_ok=True)
 
     written: list[Path] = []
-    with mpl.rc_context({"svg.hashsalt": _repro.SVG_HASH_SALT}):
-        for fmt in formats:
-            fmt_norm = fmt.strip().lower().lstrip(".")
-            out = base.with_name(f"{base.name}.{fmt_norm}")
-            if fmt_norm in ("tif", "tiff"):
-                _save_tiff(fig, out, dpi)
-            else:
-                metadata = _repro.VECTOR_METADATA.get(fmt_norm)
-                fig.savefig(
-                    out, format=fmt_norm, dpi=dpi, bbox_inches="tight", metadata=metadata
-                )
-            written.append(out)
-    if close:
-        plt.close(fig)
+    try:
+        with mpl.rc_context({"svg.hashsalt": _repro.SVG_HASH_SALT}):
+            for fmt in formats:
+                fmt_norm = fmt.strip().lower().lstrip(".")
+                out = base.with_name(f"{base.name}.{fmt_norm}")
+                if fmt_norm in ("tif", "tiff"):
+                    _save_tiff(fig, out, dpi_val)
+                else:
+                    metadata = _repro.VECTOR_METADATA.get(fmt_norm)
+                    fig.savefig(
+                        out,
+                        format=fmt_norm,
+                        dpi=dpi_val,
+                        bbox_inches="tight",
+                        metadata=metadata,
+                    )
+                written.append(out)
+    finally:
+        if close:
+            plt.close(fig)
     return written
 
 
-def _save_tiff(fig: plt.Figure, out: Path, dpi: int) -> None:
+def _save_tiff(fig: plt.Figure, out: Path, dpi: int | float) -> None:
     """``fig`` as an LZW-compressed RGB TIFF at ``dpi`` (ledgers 61/M12, 87)."""
     import io
 
     from PIL import Image
 
+    dpi_val = _coerce_dpi(dpi)
     buffer = io.BytesIO()
-    fig.savefig(buffer, format="png", dpi=dpi, bbox_inches="tight")
+    fig.savefig(buffer, format="png", dpi=dpi_val, bbox_inches="tight")
     buffer.seek(0)
     with Image.open(buffer) as image:
-        image.convert("RGB").save(out, format="TIFF", compression="tiff_lzw", dpi=(dpi, dpi))
+        image.convert("RGB").save(
+            out, format="TIFF", compression="tiff_lzw", dpi=(dpi_val, dpi_val)
+        )

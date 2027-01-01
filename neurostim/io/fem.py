@@ -130,6 +130,7 @@ def _read_delimited_field(
     """Read a delimited FEM table, preserving COMSOL ``% x, y, z, V`` header lines."""
     csv_kwargs = dict(read_kwargs)
     csv_kwargs.setdefault("encoding", "utf-8-sig")
+    csv_kwargs.setdefault("index_col", False)
     if any(k in read_kwargs for k in ("comment", "names", "header")):
         effective_sep = _infer_sep(path, None) if sep is None else sep
         return pd.read_csv(path, sep=effective_sep, **csv_kwargs)
@@ -210,6 +211,13 @@ class FEMField:
                 f"need at least 4 points to interpolate a 3-D field, "
                 f"got {self.points_um.shape[0]}"
             )
+        valid_rows = np.isfinite(self.points_um).all(axis=1) & np.isfinite(self.potential_V)
+        n_valid = int(np.count_nonzero(valid_rows))
+        if n_valid < 4:
+            raise ValueError(
+                f"need at least 4 finite points with finite potential_V to interpolate "
+                f"a 3-D field, got {n_valid} valid of {self.points_um.shape[0]}"
+            )
         if self.current_uA is not None:
             current = _coerce_float("current_uA", self.current_uA)
             if not math.isfinite(current) or current == 0.0:
@@ -237,7 +245,8 @@ class FEMField:
 
         A single NaN position used to turn the whole box into NaN (ledger 61/M8).
         """
-        return np.nanmin(self.points_um, axis=0), np.nanmax(self.points_um, axis=0)
+        finite_p = self.points_um[np.isfinite(self.points_um).all(axis=1)]
+        return finite_p.min(axis=0), finite_p.max(axis=0)
 
     def interpolate_V(
         self, query_points_um: np.ndarray, *, method: str = "linear"
@@ -317,13 +326,14 @@ class FEMField:
         # destroying the diagnostic the load_field docstring points at (ledger 61/M8).
         bad_v = int(np.count_nonzero(~np.isfinite(self.potential_V)))
         bad_p = int(np.count_nonzero(~np.isfinite(self.points_um).all(axis=1)))
+        finite_v = self.potential_V[np.isfinite(self.potential_V)]
         lines = [
             f"FEM field: {self.n_points} points from {self.source or 'unknown source'}",
             f"  bounds x [{lo[0]:g}, {hi[0]:g}] um, "
             f"y [{lo[1]:g}, {hi[1]:g}] um, z [{lo[2]:g}, {hi[2]:g}] um"
             + (f" ({bad_p} non-finite position(s))" if bad_p else ""),
-            f"  potential {np.nanmin(self.potential_V):.4g} to "
-            f"{np.nanmax(self.potential_V):.4g} V"
+            f"  potential {finite_v.min():.4g} to "
+            f"{finite_v.max():.4g} V"
             + (f" ({bad_v} non-finite value(s))" if bad_v else ""),
         ]
         if self.current_uA is not None:
@@ -358,6 +368,12 @@ def load_field(
         raise ValueError(
             f"position_scale_to_um must be finite and > 0, got {position_scale_to_um!r}"
         )
+    if current_uA is not None:
+        current_uA = _coerce_float("current_uA", current_uA)
+        if not math.isfinite(current_uA) or current_uA == 0.0:
+            raise ValueError(
+                f"current_uA must be finite and non-zero, got {current_uA!r}"
+            )
 
     note = ""
     if p.suffix.lower() == ".npz":
@@ -367,7 +383,17 @@ def load_field(
             # that disagrees with it is refused rather than silently preferred
             # (ledger 61/M9).
             if "current_uA" in keys:
-                saved = float(np.asarray(data["current_uA"]).ravel()[0])
+                arr = np.asarray(data["current_uA"]).ravel()
+                if arr.size != 1:
+                    raise ValueError(
+                        f"{p.name} 'current_uA' must be a single scalar, "
+                        f"got shape {data['current_uA'].shape}"
+                    )
+                saved = float(arr[0])
+                if math.isinf(saved) or saved == 0.0:
+                    raise ValueError(
+                        f"{p.name} contains invalid saved current_uA = {saved!r}"
+                    )
                 if math.isfinite(saved):
                     if current_uA is not None and current_uA != saved:
                         raise ValueError(

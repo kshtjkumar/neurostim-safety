@@ -6,28 +6,51 @@ binary-search oracle rather than recomputing the package's own expression.
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 from typing import Any, cast
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from oracles.fail_ceiling import LIMIT_BEARING as ORACLE_LIMIT_BEARING
 from oracles.fail_ceiling import fail_ceiling_uA
 
 from neurostim import (
+    CylindricalBandElectrode,
     DiscElectrode,
+    HemisphericalElectrode,
+    MicrowireElectrode,
+    RectangularElectrode,
+    RingElectrode,
     SafetyCalculator,
+    SphericalElectrode,
     StimProtocol,
+    _repro,
+    audit,
     get_material,
     transient,
     with_measured_cic,
 )
 from neurostim.data import cogan2016
+from neurostim.io import (
+    FEMField,
+    assess_batch,
+    current_sweep,
+    electrode_from_dict,
+    load_field,
+    read_batch_csv,
+    report_to_json,
+)
+from neurostim.io.report import _settings_rows
 from neurostim.materials import MeasuredRange, WaterWindow
 from neurostim.models import strength_duration as sd
 from neurostim.safety import charge as charge_mod
 from neurostim.safety import compliance as compliance_mod
 from neurostim.safety import water_window as ww
+from neurostim.uncertainty import Interval
+from neurostim.viz import plots, style
 
 
 class TestLayer1PhysicsBlockersAndPolish:
@@ -320,3 +343,251 @@ class TestLayer1PhysicsBlockersAndPolish:
         # 300 um disc stays in transition; 301 um exits to macro.
         assert cogan2016.in_regime_transition(DiscElectrode(300.0, "Pt").area_cm2)
         assert not cogan2016.in_regime_transition(DiscElectrode(301.0, "Pt").area_cm2)
+
+
+class TestLayer2EdgeCaseBlockersAndPolish:
+    """B4, edge-M1..M11."""
+
+    def test_b4_fem_trailing_comma_extra_col_and_all_nan_rejected(self, tmp_path: Path) -> None:
+        """B4: index_col=False keeps columns aligned; <4 finite rows rejected."""
+        trailing = tmp_path / "trailing.csv"
+        trailing.write_text(
+            "x,y,z,V\n"
+            "0,0,0,1.0,\n"
+            "10,0,0,2.0,\n"
+            "0,10,0,3.0,\n"
+            "0,0,10,4.0,\n",
+            encoding="utf-8",
+        )
+        field = load_field(trailing)
+        assert np.allclose(field.points_um[:, 0], [0.0, 10.0, 0.0, 0.0])
+        assert np.allclose(field.potential_V, [1.0, 2.0, 3.0, 4.0])
+
+        comsol_trailing = tmp_path / "comsol_trailing.csv"
+        comsol_trailing.write_text(
+            "% x, y, z, V\n"
+            "0,0,0,1.0,\n"
+            "10,0,0,2.0,\n"
+            "0,10,0,3.0,\n"
+            "0,0,10,4.0,\n",
+            encoding="utf-8",
+        )
+        field2 = load_field(comsol_trailing)
+        assert np.allclose(field2.potential_V, [1.0, 2.0, 3.0, 4.0])
+
+        # All-NaN or fewer than 4 finite potentials / positions refused.
+        pts = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+        with pytest.raises(ValueError, match="at least 4 finite"):
+            FEMField(pts, np.full(4, np.nan))
+        with pytest.raises(ValueError, match="at least 4 finite"):
+            FEMField(pts, np.array([1.0, 2.0, 3.0, np.inf]))
+
+    def test_edge_m1_custom_material_round_trips_and_bad_electrode_material_refused(
+        self,
+    ) -> None:
+        """edge-M1: report_to_json -> electrode_from_dict restores custom Material; bad types fail."""
+        custom = with_measured_cic(
+            get_material("Pt"), 125.0, high_uC_cm2=150.0, pulse_width_us=200.0, note="bench"
+        )
+        elec = DiscElectrode(500.0, cast(Any, custom))
+        proto = StimProtocol(50.0, 200.0, 130.0, 1.0)
+        calc = SafetyCalculator(elec, proto)
+
+        payload = json.loads(report_to_json(calc))
+        rebuilt = electrode_from_dict(payload["electrode"])
+        assert rebuilt == elec
+        assert SafetyCalculator(rebuilt, proto).report() == calc.report()
+
+        # Arbitrary dict or int material fails immediately at construction across geometries.
+        for factory in (
+            lambda m: DiscElectrode(500.0, m),
+            lambda m: RingElectrode(330.0, 270.0, m),
+            lambda m: RectangularElectrode(100.0, 200.0, m),
+            lambda m: CylindricalBandElectrode(1270.0, 1500.0, m),
+            lambda m: MicrowireElectrode(50.0, 100.0, material=m),
+            lambda m: SphericalElectrode(500.0, m),
+            lambda m: HemisphericalElectrode(500.0, m),
+        ):
+            with pytest.raises(TypeError, match="material"):
+                factory(cast(Any, {"not": "material"}))
+            with pytest.raises(TypeError, match="material"):
+                factory(cast(Any, 123))
+            with pytest.raises(ValueError, match="material"):
+                factory("   ")
+
+    def test_edge_m2_report_settings_rows_never_round_permissively(self) -> None:
+        """edge-M2: _settings_rows uses format_setting, not :g."""
+        calc = SafetyCalculator(
+            DiscElectrode(500.0, "Pt"),
+            StimProtocol(50.0, 200.0, 130.0, 1.0),
+            k=1.7499999,
+            compliance_V=9.9999996,
+        )
+        rows = dict(_settings_rows(calc))
+        assert rows["Shannon k"] == "1.7499999"
+        assert rows["Compliance voltage"] == "9.9999996 V"
+
+    def test_edge_m3_fem_npz_empty_current_and_str_current_rejected_cleanly(
+        self, tmp_path: Path
+    ) -> None:
+        """edge-M3: Empty .npz current_uA raises ValueError; string current_uA raises TypeError."""
+        pts = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+        vals = np.array([1.0, 2.0, 3.0, 4.0])
+        empty_npz = tmp_path / "empty_cur.npz"
+        np.savez(empty_npz, points_um=pts, potential_V=vals, current_uA=np.array([]))
+        with pytest.raises(ValueError, match="current_uA"):
+            load_field(empty_npz)
+
+        valid_npz = tmp_path / "valid.npz"
+        np.savez(valid_npz, points_um=pts, potential_V=vals, current_uA=np.array([100.0]))
+        with pytest.raises(TypeError, match="current_uA"):
+            load_field(valid_npz, current_uA=cast(Any, "10"))
+
+    def test_edge_m4_save_publication_tiff_accepts_numpy_int_dpi(
+        self, tmp_path: Path
+    ) -> None:
+        """edge-M4: NumPy integer dpi works in Pillow TIFF serialisation."""
+        fig, ax = style.subplots()
+        ax.plot([0, 1], [0, 1])
+        written = style.save_publication(
+            fig, tmp_path / "np_dpi", formats=("tiff",), dpi=cast(Any, np.int64(72)), close=True
+        )
+        assert len(written) == 1 and written[0].is_file()
+        with pytest.raises(TypeError, match="dpi"):
+            style.save_publication(fig, tmp_path / "bool_dpi", dpi=cast(Any, True))
+
+    def test_edge_m5_gui_export_figure_closes_figure_on_save_error(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """edge-M5: export_figure never leaks an open Matplotlib figure when export fails."""
+        pytest.importorskip("PyQt6.QtWidgets", exc_type=ImportError)
+        from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+
+        from neurostim.gui.app import SafetyWindow
+
+        _app = QApplication.instance() or QApplication([])
+        window = SafetyWindow()
+        before = set(plt.get_fignums())
+
+        monkeypatch.setattr(
+            QFileDialog,
+            "getSaveFileName",
+            lambda *a, **k: (str(tmp_path / "fail.svg"), "SVG (*.svg)"),
+        )
+        shown: list[str] = []
+        monkeypatch.setattr(
+            QMessageBox, "critical", lambda _p, _t, msg: shown.append(msg)
+        )
+
+        def boom(*_args: Any, **_kwargs: Any) -> list[Path]:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(style, "save_publication", boom)
+        window.export_figure()
+        assert shown and "disk full" in shown[0]
+        assert set(plt.get_fignums()) == before
+
+    def test_edge_m6_interval_overflow_midpoint_zero_inf_and_negative_rendering(self) -> None:
+        """edge-M6: Interval overflow, midpoint, 0*inf, fold_range<0, and negative describe."""
+        huge = Interval.from_mean_sd(0.0, 1e308, 10.0)
+        assert huge == Interval(-math.inf, math.inf)
+
+        big = Interval(1e308, 1.7e308)
+        assert math.isfinite(big.midpoint)
+        assert big.contains(big.midpoint)
+        assert Interval(-math.inf, math.inf).midpoint == 0.0
+
+        assert Interval(0.0, 1.0) * Interval(1.0, math.inf) == Interval(0.0, math.inf)
+        assert Interval(1.0, math.inf) * 0.0 == Interval(0.0, 0.0)
+        assert 0.0 * Interval(1.0, math.inf) == Interval(0.0, 0.0)
+
+        neg = Interval(-5.55, -1.0)
+        desc = neg.describe(floor=True)
+        assert "--" not in desc
+        assert desc == "-5.550 to -1.000"
+        with pytest.raises(ValueError, match="non-negative"):
+            _ = neg.fold_range
+        with pytest.raises(ValueError, match="non-negative"):
+            _ = Interval(-1.0, 2.0).fold_range
+
+    def test_edge_m7_table_numbers_and_source_date_epoch_reject_underscores_and_non_ascii(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """edge-M7: Reject Python numeric underscores and non-ASCII digits."""
+        for bad in ("2_00", "\u0662\u0660\u0660", "\uff11\uff10"):
+            with pytest.raises(ValueError):
+                electrode_from_dict({"shape": "disc", "diameter_um": bad, "material": "Pt"})
+        for bad_epoch in (
+            " 1234567890",
+            "1234567890\n",
+            "1_234_567",
+            "\u0661\u0662\u0663\u0664\u0665",
+            "+123",
+            "-10",
+        ):
+            monkeypatch.setenv("SOURCE_DATE_EPOCH", bad_epoch)
+            with pytest.raises(ValueError, match="SOURCE_DATE_EPOCH"):
+                _repro.source_date_epoch()
+
+    def test_edge_m8_sweeps_reject_booleans(self) -> None:
+        """edge-M8: current_sweep and current_limit_sweep reject bool values."""
+        elec = DiscElectrode(500.0, "Pt")
+        proto = StimProtocol(50.0, 200.0, 130.0, 1.0)
+        with pytest.raises(TypeError, match="bool"):
+            current_sweep(elec, proto, cast(Any, [True]))
+        with pytest.raises(TypeError, match="bool"):
+            plots.current_limit_sweep(elec, proto, cast(Any, [True, 2.0]))
+        with pytest.raises(TypeError, match="bool"):
+            plots.current_limit_sweep(elec, proto, cast(Any, np.array([True, False])))
+        plt.close("all")
+
+    def test_edge_m9_plots_validate_empty_widths_and_charge_range(self) -> None:
+        """edge-M9: strength_duration and shannon_safe_operating_area validate ranges cleanly."""
+        before = set(plt.get_fignums())
+        with pytest.raises(ValueError, match="pulse_widths_us"):
+            plots.strength_duration(100.0, 200.0, pulse_widths_us=np.array([]))
+        with pytest.raises(ValueError, match="charge_range_uC"):
+            plots.shannon_safe_operating_area(charge_range_uC=(0.0, 1.0))
+        with pytest.raises(ValueError, match="charge_range_uC"):
+            plots.shannon_safe_operating_area(charge_range_uC=(10.0, 1.0))
+        with pytest.raises(TypeError, match="charge_range_uC"):
+            plots.shannon_safe_operating_area(charge_range_uC=cast(Any, (True, 10.0)))
+        # Validation fails before opening figures, so zero leaked figures.
+        assert set(plt.get_fignums()) == before
+
+    def test_edge_m10_assess_batch_non_mapping_and_read_batch_csv_trailing_comma(
+        self, tmp_path: Path
+    ) -> None:
+        """edge-M10: assess_batch handles non-mapping rows; read_batch_csv sets index_col=False."""
+        with pytest.warns(UserWarning):
+            df = assess_batch(cast(Any, [[1, 2]]), stop_on_error=False)
+        assert list(df["status"]) == ["ERROR"]
+        assert "mapping" in str(df["error"].iloc[0])
+        with pytest.raises(TypeError, match="mapping"):
+            assess_batch(cast(Any, [[1, 2]]), stop_on_error=True)
+
+        csv = tmp_path / "trailing.csv"
+        csv.write_text(
+            "shape,diameter_um,material,current_uA,pulse_width_us,frequency_hz,train_duration_s\n"
+            "disc,500,Pt,50,200,130,1,\n",
+            encoding="utf-8",
+        )
+        res = read_batch_csv(csv)
+        assert list(res["status"]) != ["ERROR"]
+        assert res["area_cm2"].iloc[0] == pytest.approx(DiscElectrode(500.0, "Pt").area_cm2)
+
+    def test_edge_m11_audit_load_validates_note_and_operator_types(self) -> None:
+        """edge-M11: audit.load validates note and operator are str | None."""
+        calc = SafetyCalculator(DiscElectrode(500.0, "Pt"), StimProtocol(50.0, 200.0, 130.0, 1.0))
+        raw = json.loads(audit.record(calc).to_json())
+
+        # null note/operator normalize to "" cleanly.
+        raw_null = {**raw, "note": None, "operator": None}
+        loaded = audit.load(json.dumps(raw_null))
+        assert loaded.note == "" and loaded.operator == ""
+
+        for field in ("note", "operator"):
+            bad = {**raw, field: 123}
+            with pytest.raises(ValueError, match=field):
+                audit.load(json.dumps(bad))
+

@@ -16,6 +16,7 @@ from .base import (
     Environment,
     _check_conductivity,
     _check_environment,
+    _check_material,
     _check_positive,
     _coerce_float,
 )
@@ -47,6 +48,7 @@ class DiscElectrode(Electrode):
             self, "diameter_um", _coerce_float("diameter_um", self.diameter_um)
         )
         _check_positive("diameter_um", self.diameter_um)
+        _check_material(self.material)
         _check_environment(self.environment)
 
     largest_dimension_kind = "diameter"
@@ -108,6 +110,7 @@ class RingElectrode(Electrode):
 
     def __post_init__(self) -> None:
         _check_environment(self.environment)
+        _check_material(self.material)
         object.__setattr__(
             self,
             "outer_diameter_um",
@@ -174,6 +177,7 @@ class RectangularElectrode(Electrode):
 
     def __post_init__(self) -> None:
         _check_environment(self.environment)
+        _check_material(self.material)
         object.__setattr__(self, "width_um", _coerce_float("width_um", self.width_um))
         object.__setattr__(self, "length_um", _coerce_float("length_um", self.length_um))
         _check_positive("width_um", self.width_um)

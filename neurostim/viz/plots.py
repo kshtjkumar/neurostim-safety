@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 
 from ..data import mccreery1990 as mccreery
-from ..geometry.base import Electrode
+from ..geometry.base import Electrode, _coerce_float, _is_bool_scalar
 from ..materials import Material, get_material, list_materials
 from ..models import field as field_mod
 from ..models import strength_duration as sd_mod
@@ -72,6 +72,42 @@ def _calculator_settings(calc: SafetyCalculator) -> dict[str, Any]:
     return settings
 
 
+def _coerce_positive_1d(name: str, values: Any) -> np.ndarray:
+    """Validate a non-empty 1-D sequence of positive finite real numbers (no booleans)."""
+    if isinstance(values, np.ndarray):
+        if np.issubdtype(values.dtype, np.bool_):
+            raise TypeError(f"{name} must contain real numbers, not bool")
+        if values.ndim != 1 or values.size == 0:
+            raise ValueError(
+                f"{name} must be a non-empty 1-D sequence of positive numbers"
+            )
+        if values.dtype == object:
+            arr = np.asarray(
+                [_coerce_float(f"{name} element", v) for v in values], dtype=float
+            )
+        else:
+            arr = np.asarray(values, dtype=float)
+    else:
+        raw = list(values)
+        if not raw:
+            raise ValueError(
+                f"{name} must be a non-empty 1-D sequence of positive numbers"
+            )
+        coerced: list[float] = []
+        for item in raw:
+            if isinstance(item, list | tuple | np.ndarray):
+                raise ValueError(
+                    f"{name} must be a non-empty 1-D sequence of positive numbers"
+                )
+            if _is_bool_scalar(item):
+                raise TypeError(f"{name} must contain real numbers, not bool ({item!r})")
+            coerced.append(_coerce_float(f"{name} element", item))
+        arr = np.asarray(coerced, dtype=float)
+    if not np.all(np.isfinite(arr)) or np.any(arr <= 0.0):
+        raise ValueError(f"{name} must contain only finite values > 0")
+    return arr
+
+
 def shannon_safe_operating_area(
     calc: SafetyCalculator | None = None,
     *,
@@ -100,6 +136,18 @@ def shannon_safe_operating_area(
     to the reference values when it is not one of them: it is the line the operating
     point's colour was decided against (ledger 55).
     """
+    if len(charge_range_uC) != 2:
+        raise ValueError(
+            f"charge_range_uC must be a (low, high) 2-tuple, got {charge_range_uC!r}"
+        )
+    q_low = _coerce_float("charge_range_uC[0]", charge_range_uC[0])
+    q_high = _coerce_float("charge_range_uC[1]", charge_range_uC[1])
+    if not (math.isfinite(q_low) and math.isfinite(q_high)) or q_low <= 0.0 or q_high <= q_low:
+        raise ValueError(
+            f"charge_range_uC must be a finite (low, high) pair with 0 < low < high, "
+            f"got {charge_range_uC!r}"
+        )
+
     apply_style()
     if ax is None:
         _, ax = subplots(width_mm=SINGLE_COLUMN_MM, height_mm=68.0)
@@ -129,7 +177,7 @@ def shannon_safe_operating_area(
                 zorder=3,
             )
 
-    q = np.logspace(math.log10(charge_range_uC[0]), math.log10(charge_range_uC[1]), 200)
+    q = np.logspace(math.log10(q_low), math.log10(q_high), 200)
     greys = (PALETTE["ink"], PALETTE["grey"], PALETTE["mid_grey"])
     # The separatrix that decided the verdict is the assessment's own k, and it is drawn,
     # solid and named, whether or not it is one of the reference values (ledger 55). The
@@ -332,6 +380,10 @@ def current_limit_sweep(
     it (ledger 84). The per-check ceilings stay: each is that check's own honest limit and
     carries that check's name.
     """
+    validated_currents = (
+        None if currents_uA is None else _coerce_positive_1d("currents_uA", currents_uA)
+    )
+
     apply_style()
     if ax is None:
         _, ax = subplots(width_mm=SINGLE_COLUMN_MM, height_mm=62.0)
@@ -351,18 +403,14 @@ def current_limit_sweep(
     # legend entry beside the visible ones (ledger 116). The refusal sentence below names
     # it -- "Water window permits no current at all" -- so it is left out of the lines.
 
-    if currents_uA is None:
+    if validated_currents is None:
         highest = max((ceiling for _, ceiling in ceilings), default=protocol.current_uA)
         top = highest * 1.6
-        currents_uA = np.logspace(
+        currents = np.logspace(
             math.log10(max(top * 1e-3, 1e-3)), math.log10(top), 120
         )
-    currents = np.asarray(list(currents_uA), dtype=float)
-    if currents.ndim != 1 or currents.size == 0:
-        raise ValueError("currents_uA must be a non-empty 1-D sequence of positive numbers")
-    if not np.all(np.isfinite(currents)) or np.any(currents <= 0.0):
-        raise ValueError("currents_uA must contain only finite values > 0")
-    currents = np.sort(currents)
+    else:
+        currents = np.sort(validated_currents)
 
     ax.loglog(currents, currents, color=PALETTE["light_grey"], linewidth=0.8,
               linestyle=":", label="requested", zorder=1)
@@ -448,20 +496,20 @@ def strength_duration(
     the injected charge, so efficacy and charge-based safety limits favour the same
     direction. This is the practical reason short pulses dominate modern protocols.
     """
+    w = (
+        np.logspace(1, 3.4, 200)
+        if pulse_widths_us is None
+        else _coerce_positive_1d("pulse_widths_us", pulse_widths_us)
+    )
+    i_th = np.asarray(sd_mod.weiss_threshold_uA(w, rheobase_uA, chronaxie_us))
+    q_th = np.asarray(sd_mod.weiss_threshold_charge_uC(w, rheobase_uA, chronaxie_us))
+
     apply_style()
     if axes is None:
         _, axes = subplots(
             1, 2, width_mm=DOUBLE_COLUMN_MM * 0.62, height_mm=52.0
         )
     ax_i, ax_q = axes
-
-    w = (
-        np.logspace(1, 3.4, 200)
-        if pulse_widths_us is None
-        else np.asarray(pulse_widths_us, dtype=float)
-    )
-    i_th = np.asarray(sd_mod.weiss_threshold_uA(w, rheobase_uA, chronaxie_us))
-    q_th = np.asarray(sd_mod.weiss_threshold_charge_uC(w, rheobase_uA, chronaxie_us))
 
     ax_i.semilogx(w, i_th, color=PALETTE["signal"])
     ax_i.axhline(rheobase_uA, color=PALETTE["grey"], linewidth=0.7, linestyle="--")

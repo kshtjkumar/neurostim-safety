@@ -892,10 +892,12 @@ class TestD23D24D25D26D27NumericsAndGuards:
     def test_d23_interval_underflow_nan_and_bool_guards(self) -> None:
         sq = Interval(1e-200, 1e-200).square()
         assert sq.low == 0.0 and sq.high >= 0.0
+        assert Interval(0.0, 1.0) * Interval(1.0, math.inf) == Interval(0.0, math.inf)
+        assert Interval(1.0, math.inf) * Interval(0.0, 1.0) == Interval(0.0, math.inf)
         with pytest.raises(ValueError):
-            _ = Interval(0.0, 1.0) * Interval(1.0, math.inf)
+            _ = Interval(math.inf, math.inf) + Interval(-math.inf, -math.inf)
         with pytest.raises(ValueError):
-            _ = Interval(1.0, math.inf) * Interval(0.0, 1.0)
+            _ = Interval(-math.inf, -math.inf) + Interval(math.inf, math.inf)
         with pytest.raises(TypeError):
             Interval(cast(Any, True), 2.0)
 

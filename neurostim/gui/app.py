@@ -503,12 +503,18 @@ class SafetyWindow(QMainWindow):
         from ..viz.plots import safety_summary
         from ..viz.style import save_publication
 
+        fig = None
         try:
             fig, _ = safety_summary(self._calc)
             written = save_publication(fig, path, close=True)
         except Exception as exc:
             QMessageBox.critical(self, "Export failed", f"{type(exc).__name__}: {exc}")
             return
+        finally:
+            if fig is not None:
+                import matplotlib.pyplot as plt
+
+                plt.close(fig)
         QMessageBox.information(
             self, "Figure written", "\n".join(str(p) for p in written)
         )

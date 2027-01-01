@@ -31,7 +31,13 @@ from ..geometry import (
     SphericalElectrode,
 )
 from ..geometry.base import _coerce_float, _is_bool_scalar
-from ..materials import Material, get_material
+from ..materials import (
+    ChronicThreshold,
+    Material,
+    MeasuredRange,
+    WaterWindow,
+    get_material,
+)
 from ..protocol import StimProtocol
 from ..references import cite
 from ..safety import SafetyCalculator
@@ -74,6 +80,8 @@ def _coerce_table_number(name: str, value: Any) -> float:
         raise TypeError(f"{name} must be a real number, not bool ({value!r})")
     if isinstance(value, str):
         token = value.strip()
+        if not token or "_" in token or not token.isascii():
+            raise ValueError(f"{name} must be a real number, got {value!r}")
         try:
             result = float(token)
         except ValueError as exc:
@@ -118,6 +126,63 @@ def _parse_bool(name: str, value: Any) -> bool:
     raise TypeError(f"{name} must be a boolean, got {type(value).__name__} ({value!r})")
 
 
+def _material_from_dict(spec: Mapping[str, Any]) -> Material:
+    """Reconstruct a :class:`~neurostim.materials.Material` from an ``asdict`` mapping."""
+    allowed = set(Material.__dataclass_fields__)
+    unknown = set(spec) - allowed
+    if unknown:
+        raise ValueError(
+            f"Unknown Material field(s) {sorted(unknown)}; expected any of {sorted(allowed)}"
+        )
+    required = {"key", "name", "mechanism", "cic"}
+    missing = required - set(spec)
+    if missing:
+        raise ValueError(f"Missing required Material field(s) {sorted(missing)}")
+
+    def _build_dataclass(cls: type[Any], raw: Any, field_name: str) -> Any:
+        if not isinstance(raw, Mapping):
+            raise ValueError(
+                f"Material.{field_name} must be a mapping, got {type(raw).__name__}"
+            )
+        sub_allowed = set(cls.__dataclass_fields__)
+        sub_unknown = set(raw) - sub_allowed
+        if sub_unknown:
+            raise ValueError(
+                f"Unknown {cls.__name__} field(s) {sorted(sub_unknown)}"
+            )
+        sub = dict(raw)
+        if cls is MeasuredRange:
+            for attr in ("anodic_first_range", "cathodic_first_range"):
+                if sub.get(attr) is not None:
+                    pair = sub[attr]
+                    if not isinstance(pair, list | tuple) or len(pair) != 2:
+                        raise ValueError(
+                            f"MeasuredRange.{attr} must be a 2-element sequence, got {pair!r}"
+                        )
+                    sub[attr] = (pair[0], pair[1])
+        return cls(**sub)
+
+    data: dict[str, Any] = dict(spec)
+    data["cic"] = _build_dataclass(MeasuredRange, data["cic"], "cic")
+    if data.get("water_window") is not None:
+        data["water_window"] = _build_dataclass(
+            WaterWindow, data["water_window"], "water_window"
+        )
+    if data.get("chronic_threshold") is not None:
+        data["chronic_threshold"] = _build_dataclass(
+            ChronicThreshold, data["chronic_threshold"], "chronic_threshold"
+        )
+    for tuple_field in ("aliases", "dropped"):
+        if tuple_field in data and data[tuple_field] is not None:
+            raw_seq = data[tuple_field]
+            if isinstance(raw_seq, str) or not isinstance(raw_seq, list | tuple):
+                raise ValueError(
+                    f"Material.{tuple_field} must be a list or tuple, got {raw_seq!r}"
+                )
+            data[tuple_field] = tuple(raw_seq)
+    return Material(**data)
+
+
 def electrode_from_dict(spec: Mapping[str, Any]) -> Electrode:
     """Build an electrode from a plain mapping.
 
@@ -126,6 +191,9 @@ def electrode_from_dict(spec: Mapping[str, Any]) -> Electrode:
     "material": "Pt"}``. Unknown keys are rejected rather than ignored, so a typo in a
     dimension name fails loudly instead of silently falling back to a default. Blank cells
     (``None``, empty/whitespace strings, or ``NaN`` from mixed-shape CSVs) are dropped.
+    A serialised :class:`~neurostim.materials.Material` mapping (such as emitted by
+    :func:`electrode_to_dict` / :func:`report_to_json` for :func:`with_measured_cic`) is
+    reconstructed into a ``Material`` instance.
     """
     data = {str(k).strip(): v for k, v in spec.items() if not _blank(v)}
     shape_raw = str(data.pop("shape", "")).strip().lower()
@@ -145,7 +213,9 @@ def electrode_from_dict(spec: Mapping[str, Any]) -> Electrode:
         )
     numeric = _numeric_fields(cls)
     for key in list(data):
-        if key in numeric and isinstance(data[key], str):
+        if key == "material" and isinstance(data[key], Mapping):
+            data[key] = _material_from_dict(data[key])
+        elif key in numeric and isinstance(data[key], str):
             data[key] = _coerce_table_number(key, data[key])
         elif key not in numeric and isinstance(data[key], str):
             data[key] = data[key].strip()
@@ -244,10 +314,15 @@ def assess_batch(
 
     results: list[dict[str, Any]] = []
     for index, row in enumerate(rows):
-        clean = {str(key).strip(): value for key, value in row.items()}
-        raw_label = clean.get("label")
-        label = index if _blank(raw_label) else raw_label
+        label: Any = index
         try:
+            if not isinstance(row, Mapping):
+                raise TypeError(
+                    f"batch row {index} must be a mapping, got {type(row).__name__}"
+                )
+            clean = {str(key).strip(): value for key, value in row.items()}
+            raw_label = clean.get("label")
+            label = index if _blank(raw_label) else raw_label
             e_spec = {
                 key: value
                 for key, value in clean.items()
@@ -413,7 +488,7 @@ def read_batch_csv(path: str | Path, **kwargs: Any) -> pd.DataFrame:
         # Keep empty cells as "" rather than float("nan") so blank optional columns
         # (including compliance_V) fall back to their defaults while explicit "nan"
         # cells still fail loudly (ledger 52, D13).
-        frame = pd.read_csv(path, keep_default_na=False)
+        frame = pd.read_csv(path, keep_default_na=False, index_col=False)
     except (UnicodeDecodeError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
         raise ValueError(f"cannot read batch CSV {path}: {type(exc).__name__}: {exc}") from exc
     if frame.empty:
@@ -628,7 +703,8 @@ def current_sweep(
 
     rows = []
     for current in currents_uA:
-        protocol = replace(base_protocol, current_uA=float(current))
+        current_f = _coerce_float("currents_uA element", current)
+        protocol = replace(base_protocol, current_uA=current_f)
         calc = SafetyCalculator(electrode, protocol, **calculator_kwargs)
-        rows.append({"current_uA": float(current), **calc.report()})
+        rows.append({"current_uA": current_f, **calc.report()})
     return _frame(rows, columns=["current_uA", *_result_columns()])

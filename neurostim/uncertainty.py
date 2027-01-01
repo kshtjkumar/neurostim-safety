@@ -42,6 +42,7 @@ from __future__ import annotations
 import math
 import numbers
 import operator
+import sys
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -105,7 +106,14 @@ class Interval:
     @property
     def midpoint(self) -> float:
         """Arithmetic centre."""
-        return 0.5 * (self.low + self.high)
+        if self.low == self.high:
+            return self.low
+        if math.isinf(self.low) and math.isinf(self.high):
+            return 0.0
+        mid = 0.5 * (self.low + self.high)
+        if math.isfinite(mid):
+            return mid
+        return 0.5 * self.low + 0.5 * self.high
 
     @property
     def is_exact(self) -> bool:
@@ -117,7 +125,13 @@ class Interval:
         """``high / low``: how many fold the published range spans.
 
         Infinite when the low end is zero, which is itself worth surfacing.
+        Defined only for non-negative intervals (``low >= 0``).
         """
+        if self.low < 0.0:
+            raise ValueError(
+                f"fold_range is only defined for non-negative intervals, "
+                f"got [{self.low}, {self.high}]"
+            )
         if self.low == 0:
             return math.inf if self.high > 0 else 1.0
         return self.high / self.low
@@ -139,7 +153,19 @@ class Interval:
         else:
             scalar = _coerce_float("operand", other)
             pairs = [(self.low, scalar), (self.high, scalar)]
-        results = [(op(a, b), a, b) for a, b in pairs]
+        if op is operator.mul:
+            results = [
+                (
+                    0.0
+                    if (a == 0.0 and math.isinf(b)) or (b == 0.0 and math.isinf(a))
+                    else a * b,
+                    a,
+                    b,
+                )
+                for a, b in pairs
+            ]
+        else:
+            results = [(op(a, b), a, b) for a, b in pairs]
         if any(math.isnan(item[0]) for item in results):
             raise ValueError(
                 f"interval operation {op.__name__} produced NaN for {self} and {other}"
@@ -275,7 +301,8 @@ class Interval:
 
         if self.is_exact:
             return f"{render(self.low)}{suffix}"
-        return f"{render(self.low)}-{render(self.high)}{suffix}"
+        sep = " to " if self.low < 0.0 else "-"
+        return f"{render(self.low)}{sep}{render(self.high)}{suffix}"
 
     def __str__(self) -> str:  # pragma: no cover - trivial
         return self.describe()
@@ -283,7 +310,12 @@ class Interval:
 
 def _round_outward(exact: Fraction, *, down: bool) -> float:
     """The float nearest ``exact``, one ulp further out if that lies inside it."""
-    value = float(exact)
+    try:
+        value = float(exact)
+    except OverflowError:
+        if exact > 0:
+            return sys.float_info.max if down else math.inf
+        return -math.inf if down else -sys.float_info.max
     if (Fraction(value) > exact) if down else (Fraction(value) < exact):
         return math.nextafter(value, -math.inf if down else math.inf)
     return value

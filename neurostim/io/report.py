@@ -369,19 +369,23 @@ def _settings_rows(calc: SafetyCalculator) -> list[tuple[str, str]]:
 
     settings = calculator_settings(calc, counter_always=True)
 
-    def text(value: object, unit: str = "", absent: str = "not supplied") -> str:
-        return absent if value is None else f"{value:g}{unit}" if isinstance(
-            value, float
-        ) else str(value)
+    def text(
+        value: object, unit: str = "", absent: str = "not supplied", *, decimals: int = 0
+    ) -> str:
+        if value is None:
+            return absent
+        if isinstance(value, float):
+            return f"{format_setting(value, decimals=decimals)}{unit}"
+        return str(value)
 
     counter = (
         "none (monopolar single-interface budget)"
         if calc.counter_electrode is None
         else f"{_xml_escape(calc.counter_electrode.describe())} at "
-        f"{calc.counter_separation_um:g} &micro;m"
+        f"{format_setting(calc.counter_separation_um, decimals=0)} &micro;m"
     )
     return [
-        ("Shannon k", text(settings["shannon_k"])),
+        ("Shannon k", text(settings["shannon_k"], decimals=2)),
         ("CIC policy", _xml_escape(str(settings["cic_policy"]))),
         ("Medium", _xml_escape(str(settings["medium"]))),
         ("Tissue conductivity", text(settings["tissue_conductivity_S_per_m"], " S/m")),

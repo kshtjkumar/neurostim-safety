@@ -230,3 +230,19 @@ def _check_environment(value: str) -> None:
         raise ValueError(
             f"environment must be one of {ENVIRONMENTS}, got {value!r}"
         )
+
+
+def _check_material(material: object) -> None:
+    """Refuse non-string / non-Material objects at electrode construction."""
+    if isinstance(material, str):
+        if not material.strip():
+            raise ValueError("material must be a non-empty string or Material instance")
+        return
+    from ..materials import Material
+
+    if isinstance(material, Material):
+        return
+    raise TypeError(
+        f"material must be a material name (str) or Material instance, "
+        f"got {type(material).__name__} ({material!r})"
+    )

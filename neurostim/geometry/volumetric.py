@@ -16,6 +16,7 @@ from .base import (
     Environment,
     _check_conductivity,
     _check_environment,
+    _check_material,
     _check_positive,
     _coerce_float,
 )
@@ -50,6 +51,7 @@ class CylindricalBandElectrode(Electrode):
         )
         _check_positive("diameter_um", self.diameter_um)
         _check_positive("height_um", self.height_um)
+        _check_material(self.material)
         _check_environment(self.environment)
 
     @property
@@ -128,6 +130,7 @@ class MicrowireElectrode(Electrode):
                 _coerce_float("cone_height_um", self.cone_height_um),
             )
         _check_positive("diameter_um", self.diameter_um)
+        _check_material(self.material)
         _check_environment(self.environment)
         if not math.isfinite(self.exposed_length_um) or self.exposed_length_um < 0:
             raise ValueError(
@@ -244,6 +247,7 @@ class SphericalElectrode(Electrode):
             self, "diameter_um", _coerce_float("diameter_um", self.diameter_um)
         )
         _check_positive("diameter_um", self.diameter_um)
+        _check_material(self.material)
 
     largest_dimension_kind = "diameter"
 
@@ -292,6 +296,7 @@ class HemisphericalElectrode(Electrode):
             self, "diameter_um", _coerce_float("diameter_um", self.diameter_um)
         )
         _check_positive("diameter_um", self.diameter_um)
+        _check_material(self.material)
 
     largest_dimension_kind = "diameter"
 

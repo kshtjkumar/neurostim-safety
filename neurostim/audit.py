@@ -558,6 +558,15 @@ def load(text: str) -> AuditRecord:
             raise ValueError(
                 f"audit record {key!r} must be a string, got {type(body[key]).__name__}"
             )
+    for key in ("note", "operator"):
+        if key in body:
+            if body[key] is None:
+                body[key] = ""
+            elif not isinstance(body[key], str):
+                raise ValueError(
+                    f"audit record {key!r} must be a string or null, "
+                    f"got {type(body[key]).__name__}"
+                )
     return AuditRecord(**body)
 
 

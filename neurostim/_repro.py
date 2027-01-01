@@ -17,6 +17,7 @@ Nothing here changes a computed value.
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime, timezone
 
 SVG_HASH_SALT = "neurostim-safety"
@@ -47,13 +48,12 @@ def source_date_epoch() -> int | None:
     raw = os.environ.get("SOURCE_DATE_EPOCH")
     if raw is None or not raw.strip():
         return None
-    try:
-        epoch = int(raw)
-    except ValueError:
+    if not re.fullmatch(r"[0-9]+", raw, re.ASCII):
         raise ValueError(
-            f"SOURCE_DATE_EPOCH must be an integer number of seconds since the epoch, "
-            f"got {raw!r}"
-        ) from None
+            f"SOURCE_DATE_EPOCH must be an integer number of seconds since the epoch "
+            f"(ASCII base-10 digits only), got {raw!r}"
+        )
+    epoch = int(raw)
     try:
         datetime.fromtimestamp(epoch, tz=timezone.utc)
     except (OverflowError, OSError, ValueError) as exc:
