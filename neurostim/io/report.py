@@ -13,23 +13,10 @@ import math
 import re
 from pathlib import Path
 from typing import Any
-
-from reportlab.lib import colors
-from reportlab.lib.enums import TA_LEFT
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.lib.units import mm
-from reportlab.platypus import (
-    KeepTogether,
-    PageBreak,
-    Paragraph,
-    SimpleDocTemplate,
-    Spacer,
-    Table,
-    TableStyle,
-)
+from xml.sax.saxutils import escape as _xml_escape
 
 from .. import _repro
+from ..materials import Material, get_material
 from ..references import cite
 from ..safety import SafetyCalculator
 from ..safety._limits import format_against, format_exceeding, format_limit, format_setting
@@ -43,7 +30,51 @@ _STATUS_HEX = {
     Status.NOT_EVALUATED: "#57606a",
 }
 
-_STATUS_COLOUR = {status: colors.HexColor(hexcode) for status, hexcode in _STATUS_HEX.items()}
+
+def _require_reportlab() -> dict[str, Any]:
+    """Import ReportLab lazily so core and tabular imports work without ``[report]``."""
+    try:
+        from reportlab.lib import colors
+        from reportlab.lib.enums import TA_LEFT
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+        from reportlab.lib.units import mm
+        from reportlab.platypus import (
+            KeepTogether,
+            PageBreak,
+            Paragraph,
+            SimpleDocTemplate,
+            Spacer,
+            Table,
+            TableStyle,
+        )
+    except ImportError as exc:
+        raise ImportError(
+            "PDF report generation requires reportlab; install the optional extra with: "
+            "pip install 'neurostim-safety[report]'"
+        ) from exc
+    return {
+        "colors": colors,
+        "TA_LEFT": TA_LEFT,
+        "A4": A4,
+        "ParagraphStyle": ParagraphStyle,
+        "getSampleStyleSheet": getSampleStyleSheet,
+        "mm": mm,
+        "KeepTogether": KeepTogether,
+        "PageBreak": PageBreak,
+        "Paragraph": Paragraph,
+        "SimpleDocTemplate": SimpleDocTemplate,
+        "Spacer": Spacer,
+        "Table": Table,
+        "TableStyle": TableStyle,
+        "status_colour": {
+            status: colors.HexColor(hexcode) for status, hexcode in _STATUS_HEX.items()
+        },
+    }
+
+
+def _resolve_material(material: Material | str) -> Material:
+    return material if isinstance(material, Material) else get_material(material)
 
 _CORE_REFERENCE_KEYS = (
     "shannon1992",
@@ -73,13 +104,13 @@ def _potential_scale(calc: SafetyCalculator) -> str:
 
 def _flowable_text(item: Any) -> str:
     """The plain text a flowable renders: paragraphs, table cells, grouped content."""
-    if isinstance(item, Paragraph):
-        return item.getPlainText()
     if isinstance(item, str):
         return item
-    if isinstance(item, Table):
+    if hasattr(item, "getPlainText"):
+        return str(item.getPlainText())
+    if hasattr(item, "_cellvalues"):
         return "\n".join(_flowable_text(cell) for row in item._cellvalues for cell in row)
-    if isinstance(item, KeepTogether):
+    if hasattr(item, "_content"):
         return "\n".join(_flowable_text(part) for part in item._content)
     return ""
 
@@ -112,15 +143,17 @@ def _reference_keys(
     """
     from ..references import REFERENCES
 
-    haystack = "\n".join(
-        [
-            assessment.describe(),
-            calc.material.describe(),
-            calc.material.cic.describe(),
-            *(c.detail + c.summary for c in assessment.checks),
-            *(_flowable_text(item) for item in body),
-        ]
-    )
+    parts = [
+        assessment.describe(),
+        calc.material.describe(),
+        calc.material.cic.describe(),
+        *(c.detail + c.summary for c in assessment.checks),
+        *(_flowable_text(item) for item in body),
+    ]
+    if calc.counter_electrode is not None:
+        counter_mat = _resolve_material(calc.counter_electrode.material)
+        parts.extend([counter_mat.describe(), counter_mat.cic.describe()])
+    haystack = "\n".join(parts)
     first_authors: dict[str, int] = {}
     for ref in REFERENCES.values():
         name = _first_surname(ref.authors)
@@ -144,8 +177,13 @@ def _reference_keys(
     return [k for k in REFERENCES if k in keys]
 
 
-def _styles() -> dict[str, ParagraphStyle]:
-    base = getSampleStyleSheet()
+def _styles() -> dict[str, Any]:
+    rl = _require_reportlab()
+    colors = rl["colors"]
+    TA_LEFT = rl["TA_LEFT"]
+    ParagraphStyle = rl["ParagraphStyle"]
+    mm = rl["mm"]
+    base = rl["getSampleStyleSheet"]()
     return {
         "title": ParagraphStyle(
             "nsTitle", parent=base["Title"], fontSize=16, spaceAfter=2 * mm
@@ -179,8 +217,8 @@ def _styles() -> dict[str, ParagraphStyle]:
 
 
 def _kv_table(
-    rows: list[tuple[str, str]], styles, widths=(58 * mm, 108 * mm), mono=frozenset()
-) -> Table:
+    rows: list[tuple[str, str]], styles, widths=None, mono=frozenset()
+) -> Any:
     """Two-column table whose value cells are Paragraphs, not raw strings.
 
     Raw strings in a ReportLab table cell are drawn verbatim on one line: HTML entities
@@ -195,6 +233,14 @@ def _kv_table(
     its last characters wrapped, so a copied hash was broken (ledger 196). Courier 7.4 pt
     is 64 x 0.6 x 7.4 = 284 pt for any digest, inside the 294 pt the cell leaves.
     """
+    rl = _require_reportlab()
+    colors = rl["colors"]
+    mm = rl["mm"]
+    Paragraph = rl["Paragraph"]
+    Table = rl["Table"]
+    TableStyle = rl["TableStyle"]
+    if widths is None:
+        widths = (58 * mm, 108 * mm)
     table = Table(
         [[k, Paragraph(v, styles["mono" if k in mono else "body"])] for k, v in rows],
         colWidths=list(widths),
@@ -215,15 +261,22 @@ def _kv_table(
     return table
 
 
-def _checks_table(assessment: SafetyAssessment, styles) -> Table:
+def _checks_table(assessment: SafetyAssessment, styles) -> Any:
+    rl = _require_reportlab()
+    colors = rl["colors"]
+    mm = rl["mm"]
+    Paragraph = rl["Paragraph"]
+    Table = rl["Table"]
+    TableStyle = rl["TableStyle"]
+    status_colour = rl["status_colour"]
     header = ["Check", "Status", "Result"]
     rows = [header]
     for check in assessment.checks:
         rows.append(
             [
-                Paragraph(check.name, styles["body"]),
+                Paragraph(_xml_escape(check.name), styles["body"]),
                 check.status.value,
-                Paragraph(check.summary, styles["body"]),
+                Paragraph(_xml_escape(check.summary), styles["body"]),
             ]
         )
     table = Table(rows, colWidths=[38 * mm, 26 * mm, 102 * mm], hAlign="LEFT")
@@ -237,7 +290,7 @@ def _checks_table(assessment: SafetyAssessment, styles) -> Table:
         ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
     ]
     for i, check in enumerate(assessment.checks, start=1):
-        style.append(("TEXTCOLOR", (1, i), (1, i), _STATUS_COLOUR[check.status]))
+        style.append(("TEXTCOLOR", (1, i), (1, i), status_colour[check.status]))
         style.append(("FONTNAME", (1, i), (1, i), "Helvetica-Bold"))
     table.setStyle(TableStyle(style))
     return table
@@ -281,21 +334,21 @@ def _headline_html(assessment: SafetyAssessment) -> str:
     )
     # The status is the worst verdict among the checks that ran, so the ones that did not
     # run are named beside it rather than left for the reader to spot in the table.
-    not_evaluated = assessment.not_evaluated_note()
+    not_evaluated = _xml_escape(assessment.not_evaluated_note())
     # In place of the amplitude, never beside it: a reader who sees a number will
     # programme it whatever the sentence next to it says (ledger 84).
     limit_uA = assessment.limiting_current_uA
     headline = (
-        f"<b>{assessment.no_safe_amplitude_note()}</b>"
+        f"<b>{_xml_escape(assessment.no_safe_amplitude_note())}</b>"
         if limit_uA is None
         else (
             f"limiting current "
             f"<b>{format_limit(limit_uA)} &micro;A</b> "
-            f"({assessment.limiting_mechanism})"
+            f"({_xml_escape(assessment.limiting_mechanism)})"
         )
     )
-    incomplete = assessment.limits_incomplete_note()
-    provisional = assessment.provisional_limit_note()
+    incomplete = _xml_escape(assessment.limits_incomplete_note())
+    provisional = _xml_escape(assessment.provisional_limit_note())
     return (
         f"Overall assessment: {verdict}"
         + (f" {not_evaluated}" if not_evaluated else "")
@@ -324,13 +377,13 @@ def _settings_rows(calc: SafetyCalculator) -> list[tuple[str, str]]:
     counter = (
         "none (monopolar single-interface budget)"
         if calc.counter_electrode is None
-        else f"{calc.counter_electrode.describe()} at {calc.counter_separation_um:g} "
-        f"&micro;m"
+        else f"{_xml_escape(calc.counter_electrode.describe())} at "
+        f"{calc.counter_separation_um:g} &micro;m"
     )
     return [
         ("Shannon k", text(settings["shannon_k"])),
-        ("CIC policy", str(settings["cic_policy"])),
-        ("Medium", str(settings["medium"])),
+        ("CIC policy", _xml_escape(str(settings["cic_policy"]))),
+        ("Medium", _xml_escape(str(settings["medium"]))),
         ("Tissue conductivity", text(settings["tissue_conductivity_S_per_m"], " S/m")),
         ("Lead resistance", text(settings["lead_resistance_ohm"], " &ohm;")),
         ("Compliance voltage", text(settings["compliance_V"], " V")),
@@ -360,22 +413,31 @@ def _reproducibility_rows(calc: SafetyCalculator) -> list[tuple[str, str]]:
     ]
 
 
+def _cic_provenance_for(
+    material: Material, anodic_first: bool, polarity_label: str
+) -> str:
+    """One material's charge-injection record in uC/cm2, naming the polarity sub-range applied."""
+    cic = material.cic
+    text = cic.describe(in_uC_cm2=True)
+    low, high = cic.bounds(anodic_first)
+    if (low, high) != (cic.low, cic.high):
+        scale = 1e3 if cic.units == "mC/cm2" else 1.0
+        text = (
+            f"{polarity_label} {low * scale:g}-{high * scale:g} uC/cm2 "
+            f"applied, of {text}"
+        )
+    return text
+
+
 def _cic_provenance(calc: SafetyCalculator) -> str:
     """The charge-injection record in uC/cm2, naming the polarity sub-range applied.
 
     The row printed "0.05-0.15 mC/cm2" beside a limit of 100 uC/cm2; the cathodic-first
     100-150 that produced it appeared only in prose further down (ledger 61/M2).
     """
-    cic = calc.material.cic
-    text = cic.describe(in_uC_cm2=True)
-    low, high = cic.bounds(calc.p.anodic_first)
-    if (low, high) != (cic.low, cic.high):
-        scale = 1e3 if cic.units == "mC/cm2" else 1.0
-        text = (
-            f"{calc.p.leading_polarity}-first {low * scale:g}-{high * scale:g} uC/cm2 "
-            f"applied, of {text}"
-        )
-    return text
+    return _cic_provenance_for(
+        calc.material, calc.p.anodic_first, f"{calc.p.leading_polarity}-first"
+    )
 
 
 def _computed_rows(
@@ -401,8 +463,15 @@ def _computed_rows(
     # numbers, as the Safety checks table does (ledger 61/M1).
     shannon_check = next(c for c in assessment.checks if c.name == "Shannon criterion")
     shannon_off = (
-        f" &mdash; not applied: {shannon_check.summary}"
+        f" &mdash; not applied: {_xml_escape(shannon_check.summary)}"
         if shannon_check.status is Status.NOT_EVALUATED
+        else ""
+    )
+    # Same for Charge injection limit on monophasic or zero-recovery delivery (D15).
+    cic_check = next(c for c in assessment.checks if c.name == "Charge injection limit")
+    cic_off = (
+        f" &mdash; not applied: {_xml_escape(cic_check.summary)}"
+        if cic_check.status is Status.NOT_EVALUATED
         else ""
     )
     # The threshold as given, and k on its side of it (ledger 163): ":.2f" printed a
@@ -432,20 +501,20 @@ def _computed_rows(
             "Charge-injection limit",
             f"{cic_text} "
             f"&micro;C/cm&sup2; "
-            f"({calc.policy} policy)",
+            f"({_xml_escape(calc.policy)} policy){cic_off}",
         ),
         (
             "Charge-injection current limit",
-            f"{format_limit(assessment.charge.max_current_uA)} &micro;A",
+            f"{format_limit(assessment.charge.max_current_uA)} &micro;A{cic_off}",
         ),
         (
             "Peak electrode potential",
             f"{assessment.water_window.peak_potential_V:+.3f} V "
-            f"{_potential_scale(calc)}",
+            f"{_xml_escape(_potential_scale(calc))}",
         ),
         (
             "Required compliance",
-            _required_compliance_text(calc, assessment.compliance),
+            _xml_escape(_required_compliance_text(calc, assessment.compliance)),
         ),
     ]
     marked = {
@@ -467,7 +536,7 @@ def _provenance_rows(
     confirmed (ledger 30); it used to be applied with no provenance row at all.
     """
     prov: list[tuple[str, str]] = [
-        ("Charge-injection limit", _cic_provenance(calc)),
+        ("Charge-injection limit", _xml_escape(_cic_provenance(calc))),
     ]
     if calc.material.water_window is not None:
         window = calc.material.water_window.describe()
@@ -475,14 +544,17 @@ def _provenance_rows(
             # The limits are the source's; the headroom beside them came off the user's
             # unverified CIC through C_eff (ledger 60).
             window += "; the excursion within it uses C_eff from an unverified CIC"
-        prov.append(("Water window", window))
+        prov.append(("Water window", _xml_escape(window)))
     else:
         prov.append(
             ("Water window", "no potential limits on record for this material")
         )
     if calc.material.chronic_threshold is not None:
         prov.append(
-            ("Chronic degradation threshold", calc.material.chronic_threshold.describe())
+            (
+                "Chronic degradation threshold",
+                _xml_escape(calc.material.chronic_threshold.describe()),
+            )
         )
     else:
         prov.append(
@@ -496,13 +568,39 @@ def _provenance_rows(
     # never reached a page. A provenance section that omits the source's own reservations
     # about its number is not stating provenance.
     if calc.material.cic.note:
-        prov.append(("Limit, as the source states it", calc.material.cic.note))
+        prov.append(("Limit, as the source states it", _xml_escape(calc.material.cic.note)))
     if calc.material.note:
-        prov.append((f"{calc.material.key} notes", calc.material.note))
+        prov.append((f"{calc.material.key} notes", _xml_escape(calc.material.note)))
+    if calc.counter_electrode is not None:
+        counter_mat = _resolve_material(calc.counter_electrode.material)
+        counter_anodic = (
+            assessment.counter_charge.polarity == "anodic-first"
+            if assessment.counter_charge is not None
+            else (not calc.p.anodic_first)
+        )
+        counter_pol = "anodic-first" if counter_anodic else "cathodic-first"
+        prov.append(
+            (
+                "Counter charge-injection limit",
+                _xml_escape(
+                    f"{counter_mat.key}: "
+                    + _cic_provenance_for(counter_mat, counter_anodic, counter_pol)
+                ),
+            )
+        )
+        if counter_mat.cic.note:
+            prov.append(
+                (
+                    "Counter limit, as the source states it",
+                    _xml_escape(counter_mat.cic.note),
+                )
+            )
+        if counter_mat.note:
+            prov.append((f"Counter {counter_mat.key} notes", _xml_escape(counter_mat.note)))
     prov.append(
         (
             "Interface model",
-            f"{assessment.water_window.interface_model}, "
+            f"{_xml_escape(assessment.water_window.interface_model)}, "
             f"C_eff = {assessment.water_window.capacitance_uF_cm2:.0f} "
             f"&micro;F/cm&sup2;",
         )
@@ -519,6 +617,15 @@ def build_report(
     notes: str = "",
 ) -> Path:
     """Render a full safety assessment to a PDF and return the written path."""
+    rl = _require_reportlab()
+    A4 = rl["A4"]
+    mm = rl["mm"]
+    KeepTogether = rl["KeepTogether"]
+    PageBreak = rl["PageBreak"]
+    Paragraph = rl["Paragraph"]
+    SimpleDocTemplate = rl["SimpleDocTemplate"]
+    Spacer = rl["Spacer"]
+
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
 
@@ -526,9 +633,9 @@ def build_report(
     styles = _styles()
     story: list = []
 
-    story.append(Paragraph(title, styles["title"]))
+    story.append(Paragraph(_xml_escape(title), styles["title"]))
     stamp = _repro.build_time().strftime("%Y-%m-%d %H:%M UTC")
-    byline = f"Generated {stamp}" + (f" &middot; {author}" if author else "")
+    byline = f"Generated {stamp}" + (f" &middot; {_xml_escape(author)}" if author else "")
     story.append(Paragraph(byline, styles["small"]))
     story.append(Spacer(1, 4 * mm))
 
@@ -536,12 +643,22 @@ def build_report(
     story.append(Spacer(1, 3 * mm))
 
     story.append(Paragraph("Electrode", styles["h2"]))
-    dims = ", ".join(f"{k} = {v:g} &micro;m" for k, v in calc.e.dimensions().items())
+    dims = ", ".join(
+        f"{_xml_escape(k)} = {v:g} &micro;m" for k, v in calc.e.dimensions().items()
+    )
+    access_qual = (
+        "exact"
+        if calc.e.access_resistance_is_exact
+        else _xml_escape(calc.e.substitute_name) + " approximation"
+    )
     story.append(
         _kv_table(
             [
-                ("Geometry", f"{calc.e.shape_name} ({dims})"),
-                ("Material", f"{calc.material.name} ({calc.material.key})"),
+                ("Geometry", f"{_xml_escape(calc.e.shape_name)} ({dims})"),
+                (
+                    "Material",
+                    f"{_xml_escape(calc.material.name)} ({_xml_escape(calc.material.key)})",
+                ),
                 ("Geometric area", f"{calc.e.area_cm2:.4g} cm&sup2;"),
                 (
                     "Access resistance",
@@ -552,8 +669,7 @@ def build_report(
                     # identical, but they do not compare equal -- normalise before
                     # searching extracted report text for it.
                     f"{assessment.compliance.access_resistance_ohm:.0f} &ohm; "
-                    f"({'exact' if calc.e.access_resistance_is_exact else calc.e.substitute_name + ' approximation'}"
-                    f", &sigma; = {calc.tissue_conductivity_S_per_m:g} S/m)",
+                    f"({access_qual}, &sigma; = {calc.tissue_conductivity_S_per_m:g} S/m)",
                 ),
             ],
             styles,
@@ -562,10 +678,11 @@ def build_report(
 
     story.append(Paragraph("Stimulation protocol", styles["h2"]))
     p = calc.p
+    net_dc_uA = 0.0 if p.is_charge_balanced else p.net_dc_current_uA
     story.append(
         _kv_table(
             [
-                ("Waveform", f"{p.waveform}, {p.leading_polarity}-first"),
+                ("Waveform", f"{_xml_escape(p.waveform)}, {_xml_escape(p.leading_polarity)}-first"),
                 ("Amplitude", f"{p.current_uA:g} &micro;A"),
                 ("Pulse width per phase", f"{p.pulse_width_us:g} &micro;s"),
                 ("Frequency", f"{p.frequency_hz:g} Hz"),
@@ -580,8 +697,8 @@ def build_report(
                 # The recovered fraction sits next to the DC it produces: a reader
                 # looking at a non-zero "Net DC" needs the setting that caused it on the
                 # same page, not inferred from the difference of two charges.
-                ("Charge recovery", f"{p.charge_recovery_ratio * 100:.1f} %"),
-                ("Net DC", f"{p.net_dc_current_uA:.4g} &micro;A"),
+                ("Charge recovery", f"{p.recovered_fraction * 100:.1f} %"),
+                ("Net DC", f"{net_dc_uA:.4g} &micro;A"),
             ],
             styles,
         )
@@ -601,18 +718,17 @@ def build_report(
     story.append(Paragraph("Provenance of applied limits", styles["h2"]))
     story.append(_kv_table(_provenance_rows(calc, assessment), styles))
 
-
     warnings = [c for c in assessment.checks if c.status in (Status.FAIL, Status.CAUTION)]
     if warnings:
         story.append(Paragraph("Warnings and caveats", styles["h2"]))
         for check in warnings:
-            detail = check.detail.replace("\n", "<br/>")
+            detail = _xml_escape(check.detail).replace("\n", "<br/>")
             story.append(
                 KeepTogether(
                     [
                         Paragraph(
-                            f"<b>{check.status.value} &mdash; {check.name}:</b> "
-                            f"{check.summary}",
+                            f"<b>{check.status.value} &mdash; {_xml_escape(check.name)}:</b> "
+                            f"{_xml_escape(check.summary)}",
                             styles["body"],
                         ),
                         Paragraph(detail, styles["mono"]),
@@ -623,13 +739,17 @@ def build_report(
 
     if notes:
         story.append(Paragraph("Notes", styles["h2"]))
-        story.append(Paragraph(notes.replace("\n", "<br/>"), styles["body"]))
+        story.append(
+            Paragraph(_xml_escape(notes).replace("\n", "<br/>"), styles["body"])
+        )
 
     references = _reference_keys(calc, assessment, story)
     story.append(PageBreak())
     story.append(Paragraph("References", styles["h2"]))
     for key in references:
-        story.append(Paragraph(f"[{key}] {cite(key).citation()}", styles["body"]))
+        story.append(
+            Paragraph(_xml_escape(f"[{key}] {cite(key).citation()}"), styles["body"])
+        )
         story.append(Spacer(1, 1.2 * mm))
 
     story.append(Spacer(1, 4 * mm))

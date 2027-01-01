@@ -48,12 +48,19 @@ def source_date_epoch() -> int | None:
     if raw is None or not raw.strip():
         return None
     try:
-        return int(raw)
+        epoch = int(raw)
     except ValueError:
         raise ValueError(
             f"SOURCE_DATE_EPOCH must be an integer number of seconds since the epoch, "
             f"got {raw!r}"
         ) from None
+    try:
+        datetime.fromtimestamp(epoch, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError) as exc:
+        raise ValueError(
+            f"SOURCE_DATE_EPOCH is out of range for a UTC timestamp: {raw!r}"
+        ) from exc
+    return epoch
 
 
 def build_time() -> datetime:

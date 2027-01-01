@@ -675,7 +675,9 @@ class TestTheDigestCoversEveryConditionAndOldRecordsStillVerify:
         # version 2's conditions and adds the answer and the model constants. G12 again
         # (C5.0, ledger 160): version 4 adds the interval and the by-kind table. G12 again
         # (C8b.4, ledger 195): version 5 hashes version 4's payload with numbers as floats.
-        assert record.payload_version == 5
+        # G12 again (pre-push audit D20): version 6 adds water_window and chronic_threshold
+        # provenance flags under constants_v6 while keeping v1-v5 historical records valid.
+        assert record.payload_version == 6
         assert set(record.constants_v2) == self.V2_FIELDS
         assert "constants_v2" in record.payload()
         assert record.digest_matches
@@ -753,8 +755,9 @@ class TestTheDigestCoversTheAnswerAndTheModel:
         rec = audit.record(self._pt500_in_vivo())
         body = rec.payload()
         # G12 (C5.0, ledger 160): version 4. G12 (C8b.4, ledger 195): version 5, the
-        # same payload with its numbers hashed as floats.
-        assert rec.payload_version == 5
+        # same payload with its numbers hashed as floats. G12 (pre-push audit D20):
+        # version 6 adds water_window and chronic_threshold provenance under constants_v6.
+        assert rec.payload_version == 6
         answer = body["answer"]
         # G12 (C4b.2, ledger 156): 112.84456370652995 at 8.7x, 107.71174812307864 at 35/3.84.
         assert answer["limiting_current_uA"] == 107.71174812307864
@@ -1039,11 +1042,11 @@ class TestTheDigestIgnoresHowANumberWasTyped:
             compliance_V=7.0,
         )
         a, b = audit.record(as_ints), audit.record(as_floats)
-        assert a.payload_version == b.payload_version == 5
+        assert a.payload_version == b.payload_version == 6
         assert a.digest == b.digest and a.digest_matches and b.digest_matches
         # Version 4 keeps hashing stored numbers as typed (e.g. an int-typed record from
         # before 0.16.1, when inputs were not coerced to float on construction), whereas
-        # version 5 hashes both identically.
+        # versions 5 and 6 hash both identically.
         from dataclasses import replace
 
         b4 = audit.record(as_floats, payload_version=4)
@@ -1052,6 +1055,9 @@ class TestTheDigestIgnoresHowANumberWasTyped:
         assert a4.digest != b4.digest and a4.digest_matches and b4.digest_matches
         a5_from_int = replace(a, settings={**a.settings, "compliance_V": 7})
         assert a5_from_int.compute_digest() == b.digest
+        b5 = audit.record(as_floats, payload_version=5)
+        a5_v5 = replace(b5, settings={**b5.settings, "compliance_V": 7})
+        assert a5_v5.compute_digest() == b5.digest and b5.digest_matches
 
     def test_an_old_record_still_verifies(self):
         from pathlib import Path

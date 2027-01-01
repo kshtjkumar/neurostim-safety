@@ -24,12 +24,15 @@ click away and cannot be misread.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
+
+from ..geometry.base import _coerce_float
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..geometry.base import Electrode
@@ -45,16 +48,96 @@ _POTENTIAL_ALIASES = ("v", "v_v", "potential", "potential_v", "phi", "voltage", 
 def _match_column(columns: list[str], candidates: tuple[str, ...]) -> str | None:
     """The one column naming this quantity, ``None`` if none does.
 
-    More than one raises: a file carrying both ``x`` (metres) and ``x_um`` silently took
-    the metre columns and read positions of 0 to 0.0003 um (ledger 61/M6).
+    More than one raises: a file carrying both ``x`` (metres) and ``x_um`` -- or
+    case-duplicate columns ``x`` and ``X`` -- is ambiguous rather than silently preferring
+    one (ledger 61/M6).
     """
-    lowered = {c.strip().lower(): c for c in columns}
-    found = [lowered[candidate] for candidate in candidates if candidate in lowered]
+    candidate_set = set(candidates)
+    found = [c for c in columns if c.strip().lower() in candidate_set]
     if len(found) > 1:
         raise ValueError(
             f"ambiguous columns {found}: each names the same quantity; drop all but one"
         )
     return found[0] if found else None
+
+
+def _split_header_line(line: str, sep: str, expected_cols: int | None = None) -> list[str]:
+    text = line.strip()
+    if sep == r"\s+":
+        if expected_cols is not None:
+            wide = [part.strip() for part in re.split(r"\s{2,}", text) if part.strip()]
+            if len(wide) == expected_cols:
+                return wide
+        return [part.strip() for part in re.split(r"\s+", text) if part.strip()]
+    if len(sep) > 1:
+        return [part.strip() for part in re.split(sep, text) if part.strip()]
+    return [part.strip() for part in text.split(sep)]
+
+
+def _infer_sep(path: Path, first_body_line: str | None) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".tsv":
+        return "\t"
+    if suffix == ".txt":
+        if first_body_line is not None:
+            if "," in first_body_line:
+                return ","
+            if "\t" in first_body_line:
+                return "\t"
+            return r"\s+"
+        return "\t"
+    return ","
+
+
+def _read_delimited_field(
+    path: Path, sep: str | None, read_kwargs: dict
+) -> pd.DataFrame:
+    """Read a delimited FEM table, preserving COMSOL ``% x, y, z, V`` header lines."""
+    if any(k in read_kwargs for k in ("comment", "names", "header")):
+        effective_sep = _infer_sep(path, None) if sep is None else sep
+        return pd.read_csv(path, sep=effective_sep, **read_kwargs)
+
+    all_aliases = {
+        alias
+        for aliases in (*_POSITION_ALIASES.values(), _POTENTIAL_ALIASES)
+        for alias in aliases
+    }
+    last_percent_line: str | None = None
+    first_body_idx: int | None = None
+    first_body_line: str | None = None
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        for idx, raw in enumerate(handle):
+            stripped = raw.strip()
+            if not stripped:
+                continue
+            if stripped.startswith("%"):
+                last_percent_line = stripped
+                continue
+            first_body_idx = idx
+            first_body_line = stripped
+            break
+
+    effective_sep = _infer_sep(path, first_body_line) if sep is None else sep
+
+    if last_percent_line is not None and first_body_line is not None and first_body_idx is not None:
+        body_cols = _split_header_line(first_body_line, effective_sep)
+        body_has_alias = any(c.lower() in all_aliases for c in body_cols)
+        header_cols = _split_header_line(
+            last_percent_line.lstrip("%"), effective_sep, expected_cols=len(body_cols)
+        )
+        header_has_alias = any(c.lower() in all_aliases for c in header_cols)
+        if not body_has_alias and header_has_alias:
+            return pd.read_csv(
+                path,
+                sep=effective_sep,
+                skiprows=first_body_idx,
+                header=None,
+                names=header_cols,
+                comment="%",
+                **read_kwargs,
+            )
+
+    return pd.read_csv(path, sep=effective_sep, comment="%", **read_kwargs)
 
 
 @dataclass
@@ -84,6 +167,13 @@ class FEMField:
                 f"need at least 4 points to interpolate a 3-D field, "
                 f"got {self.points_um.shape[0]}"
             )
+        if self.current_uA is not None:
+            current = _coerce_float("current_uA", self.current_uA)
+            if not math.isfinite(current) or current == 0.0:
+                raise ValueError(
+                    f"current_uA must be finite and non-zero, got {self.current_uA!r}"
+                )
+            self.current_uA = current
         # Two samples at one position with different potentials leave the interpolant an
         # arbitrary blend of them (ledger 61/M7).
         unique = np.unique(self.points_um, axis=0).shape[0]
@@ -116,11 +206,18 @@ class FEMField:
         numbers that look plausible and are not.
         """
         from scipy.interpolate import griddata
+        from scipy.spatial import QhullError
 
         query = np.asarray(query_points_um, dtype=float)
         if query.ndim != 2 or query.shape[1] != 3:
             raise ValueError(f"query_points_um must have shape (n, 3), got {query.shape}")
-        return griddata(self.points_um, self.potential_V, query, method=method)
+        try:
+            return griddata(self.points_um, self.potential_V, query, method=method)
+        except QhullError as exc:
+            raise ValueError(
+                f"cannot perform 3-D {method!r} interpolation on degenerate or coplanar "
+                f"sample points (need non-coplanar 3-D points spanning a volume): {exc}"
+            ) from exc
 
     def scale_to_current(self, current_uA: float) -> FEMField:
         """Linearly rescale the field to a different stimulation current.
@@ -133,14 +230,17 @@ class FEMField:
                 "this field has no current_uA on record, so it cannot be rescaled; "
                 "set FEMField.current_uA to the value the solve used"
             )
-        if not math.isfinite(current_uA):
-            raise ValueError(f"current_uA must be finite, got {current_uA!r}")
-        factor = current_uA / self.current_uA
+        current = _coerce_float("current_uA", current_uA)
+        if not math.isfinite(current) or current == 0.0:
+            raise ValueError(
+                f"current_uA must be finite and non-zero, got {current_uA!r}"
+            )
+        factor = current / self.current_uA
         return FEMField(
             points_um=self.points_um.copy(),
             potential_V=self.potential_V * factor,
             source=self.source,
-            current_uA=current_uA,
+            current_uA=current,
             note=f"rescaled from {self.current_uA:g} uA by {factor:g}",
         )
 
@@ -152,14 +252,19 @@ class FEMField:
         ``step_um`` must be large enough to span several sample spacings, or the
         difference will be dominated by interpolation noise rather than by the field.
         """
+        step = _coerce_float("step_um", step_um)
+        if not math.isfinite(step) or step <= 0.0:
+            raise ValueError(f"step_um must be finite and > 0, got {step_um!r}")
         query = np.asarray(query_points_um, dtype=float)
+        if query.ndim != 2 or query.shape[1] != 3:
+            raise ValueError(f"query_points_um must have shape (n, 3), got {query.shape}")
         grads = np.zeros((query.shape[0], 3))
         for axis in range(3):
             offset = np.zeros(3)
-            offset[axis] = step_um
+            offset[axis] = step
             forward = self.interpolate_V(query + offset)
             backward = self.interpolate_V(query - offset)
-            grads[:, axis] = (forward - backward) / (2.0 * step_um * 1e-6)
+            grads[:, axis] = (forward - backward) / (2.0 * step * 1e-6)
         return np.linalg.norm(grads, axis=1)
 
     def describe(self) -> str:
@@ -205,6 +310,11 @@ def load_field(
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"No such field export: {p}")
+    scale = _coerce_float("position_scale_to_um", position_scale_to_um)
+    if not math.isfinite(scale) or scale <= 0.0:
+        raise ValueError(
+            f"position_scale_to_um must be finite and > 0, got {position_scale_to_um!r}"
+        )
 
     note = ""
     if p.suffix.lower() == ".npz":
@@ -228,7 +338,15 @@ def load_field(
                 points = data["points_um"]
                 potential = data["potential_V"]
             elif {"x", "y", "z", "v"} <= {k.lower() for k in keys}:
-                lookup = {k.lower(): k for k in keys}
+                lookup: dict[str, str] = {}
+                for k in sorted(keys):
+                    kl = k.lower()
+                    if kl in ("x", "y", "z", "v"):
+                        if kl in lookup:
+                            raise ValueError(
+                                f"ambiguous case-duplicate keys {[lookup[kl], k]} in {p.name}"
+                            )
+                        lookup[kl] = k
                 points = np.column_stack(
                     [data[lookup["x"]], data[lookup["y"]], data[lookup["z"]]]
                 )
@@ -239,8 +357,8 @@ def load_field(
                     f"'x', 'y', 'z' and 'v'; found {sorted(keys)}"
                 )
     else:
-        sep = read_kwargs.pop("sep", "\t" if p.suffix.lower() in (".tsv", ".txt") else ",")
-        frame = pd.read_csv(p, sep=sep, comment="%", **read_kwargs)
+        sep = read_kwargs.pop("sep", None)
+        frame = _read_delimited_field(p, sep, read_kwargs)
         columns = list(frame.columns)
         resolved = {
             axis: _match_column(columns, aliases)
@@ -258,7 +376,7 @@ def load_field(
         potential = frame[v_col].to_numpy(float)
 
     return FEMField(
-        points_um=np.asarray(points, dtype=float) * position_scale_to_um,
+        points_um=np.asarray(points, dtype=float) * scale,
         potential_V=potential,
         source=str(p),
         current_uA=current_uA,

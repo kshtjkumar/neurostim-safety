@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import json
 import math
+import numbers
 import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, is_dataclass
@@ -29,6 +30,8 @@ from ..geometry import (
     RingElectrode,
     SphericalElectrode,
 )
+from ..geometry.base import _coerce_float, _is_bool_scalar
+from ..materials import Material, get_material
 from ..protocol import StimProtocol
 from ..references import cite
 from ..safety import SafetyCalculator
@@ -60,15 +63,71 @@ _SHAPE_ALIASES = {
 }
 
 
+def _coerce_table_number(name: str, value: Any) -> float:
+    """Coerce a table cell (numeric scalar or numeric string) to builtin ``float``.
+
+    Pandas reads numeric columns as ``object`` strings whenever any row carries a
+    whitespace-only cell, and ``csv.DictReader`` always yields strings. Rejects
+    booleans and non-numeric strings rather than silently coercing.
+    """
+    if _is_bool_scalar(value):
+        raise TypeError(f"{name} must be a real number, not bool ({value!r})")
+    if isinstance(value, str):
+        token = value.strip()
+        try:
+            result = float(token)
+        except ValueError as exc:
+            raise ValueError(f"{name} must be a real number, got {value!r}") from exc
+        return 0.0 if result == 0.0 else result
+    return _coerce_float(name, value)
+
+
+def _numeric_fields(cls: type[Any]) -> frozenset[str]:
+    fields = getattr(cls, "__dataclass_fields__", {})
+    return frozenset(
+        name
+        for name, field in fields.items()
+        if str(field.type) in ("float", "float | None")
+    )
+
+
+def _parse_bool(name: str, value: Any) -> bool:
+    """Strictly parse a boolean from a table cell or mapping.
+
+    Accepts ``bool`` / ``numpy.bool_``, case-folded ``"true"``/``"false"``/``"1"``/``"0"``,
+    and exact numeric ``0``/``1`` (as pandas produces for ``0``/``1`` CSV columns with
+    blanks). Rejects ``NaN``, arbitrary strings (such as ``"yes"`` or ``"maybe"``), and
+    other numbers so polarity can never silently invert.
+    """
+    if _is_bool_scalar(value):
+        return bool(value)
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in ("true", "1"):
+            return True
+        if token in ("false", "0"):
+            return False
+        raise ValueError(
+            f"{name} must be a boolean ('true', 'false', '1', or '0'), got {value!r}"
+        )
+    if isinstance(value, numbers.Real):
+        f = float(value)
+        if not math.isfinite(f) or f not in (0.0, 1.0):
+            raise ValueError(f"{name} must be a boolean (0 or 1), got {value!r}")
+        return f == 1.0
+    raise TypeError(f"{name} must be a boolean, got {type(value).__name__} ({value!r})")
+
+
 def electrode_from_dict(spec: Mapping[str, Any]) -> Electrode:
     """Build an electrode from a plain mapping.
 
     The mapping needs a ``shape`` key plus that shape's dimension keys, e.g.
     ``{"shape": "ring", "outer_diameter_um": 330, "inner_diameter_um": 270,
     "material": "Pt"}``. Unknown keys are rejected rather than ignored, so a typo in a
-    dimension name fails loudly instead of silently falling back to a default.
+    dimension name fails loudly instead of silently falling back to a default. Blank cells
+    (``None``, empty/whitespace strings, or ``NaN`` from mixed-shape CSVs) are dropped.
     """
-    data = {str(k).strip(): v for k, v in spec.items() if v is not None and v != ""}
+    data = {str(k).strip(): v for k, v in spec.items() if not _blank(v)}
     shape_raw = str(data.pop("shape", "")).strip().lower()
     shape = _SHAPE_ALIASES.get(shape_raw, shape_raw)
     if shape not in _ELECTRODE_TYPES:
@@ -84,6 +143,12 @@ def electrode_from_dict(spec: Mapping[str, Any]) -> Electrode:
             f"Unknown field(s) {sorted(unknown)} for shape {shape!r}; "
             f"expected any of {sorted(allowed)}"
         )
+    numeric = _numeric_fields(cls)
+    for key in list(data):
+        if key in numeric and isinstance(data[key], str):
+            data[key] = _coerce_table_number(key, data[key])
+        elif key not in numeric and isinstance(data[key], str):
+            data[key] = data[key].strip()
     return cls(**data)
 
 
@@ -95,8 +160,8 @@ def protocol_from_dict(
     A ``null`` ``train_duration_s`` is how :func:`report_to_json` writes a continuous train
     (ledger 143). It is read back as ``math.inf`` only when ``null_reasons`` says so, as the
     report's own ``null_reasons`` does: a bare null is refused by name rather than taken to
-    mean continuous stimulation, the most severe train there is (ledger 146). Other empty
-    fields fall back to their defaults, as before.
+    mean continuous stimulation, the most severe train there is (ledger 146). Other blank
+    fields (``None``, whitespace, or ``NaN``) fall back to their defaults, as before.
     """
     if "train_duration_s" in spec and spec["train_duration_s"] is None:
         if not null_reasons or "protocol.train_duration_s" not in null_reasons:
@@ -106,7 +171,7 @@ def protocol_from_dict(
                 "protocol_from_report, or give the duration"
             )
         spec = {**spec, "train_duration_s": math.inf}
-    data = {str(k).strip(): v for k, v in spec.items() if v is not None and v != ""}
+    data = {str(k).strip(): v for k, v in spec.items() if not _blank(v)}
     allowed = set(StimProtocol.__dataclass_fields__)
     unknown = set(data) - allowed
     if unknown:
@@ -114,6 +179,14 @@ def protocol_from_dict(
             f"Unknown protocol field(s) {sorted(unknown)}; expected any of "
             f"{sorted(allowed)}"
         )
+    if "anodic_first" in data:
+        data["anodic_first"] = _parse_bool("anodic_first", data["anodic_first"])
+    numeric = _numeric_fields(StimProtocol)
+    for key in list(data):
+        if key in numeric and isinstance(data[key], str):
+            data[key] = _coerce_table_number(key, data[key])
+        elif key == "waveform" and isinstance(data[key], str):
+            data[key] = data[key].strip()
     return StimProtocol(**data)
 
 
@@ -172,7 +245,8 @@ def assess_batch(
     results: list[dict[str, Any]] = []
     for index, row in enumerate(rows):
         clean = {str(key).strip(): value for key, value in row.items()}
-        label = clean.get("label", index)
+        raw_label = clean.get("label")
+        label = index if _blank(raw_label) else raw_label
         try:
             e_spec = {
                 key: value
@@ -205,15 +279,36 @@ def assess_batch(
                 if key in counter_fields and not _blank(value)
             }
             separation = clean.get("counter_separation_um")
+            row_k = clean.get("k")
+            if _blank(row_k):
+                effective_k = K_DEFAULT if k is None else _coerce_float("k", k)
+            else:
+                effective_k = _coerce_table_number("k", row_k)
+            row_policy = clean.get("policy")
+            effective_policy = (
+                policy if _blank(row_policy) else str(row_policy).strip()
+            )
+            # Preserve ledger 52: an explicit NaN compliance_V cell still fails
+            # construction as ERROR instead of silently skipping compliance, whereas
+            # None or an empty/whitespace string falls back to the batch default.
+            row_comp = clean.get("compliance_V")
+            if row_comp is None or (isinstance(row_comp, str) and not row_comp.strip()):
+                effective_compliance = compliance_V
+            elif isinstance(row_comp, str):
+                effective_compliance = _coerce_table_number("compliance_V", row_comp)
+            else:
+                effective_compliance = row_comp
             calc = SafetyCalculator(
                 electrode,
                 protocol,
-                k=float(row_k) if (row_k := clean.get("k", k)) is not None else K_DEFAULT,
-                policy=str(clean.get("policy", policy)),  # type: ignore[arg-type]
-                compliance_V=clean.get("compliance_V", compliance_V),
+                k=effective_k,
+                policy=effective_policy,  # type: ignore[arg-type]
+                compliance_V=effective_compliance,
                 counter_electrode=electrode_from_dict(c_spec) if c_spec else None,
                 counter_separation_um=(
-                    None if separation is None or _blank(separation) else float(separation)
+                    None
+                    if _blank(separation)
+                    else _coerce_table_number("counter_separation_um", separation)
                 ),
             )
             record = {"label": label, **calc.report(), "error": ""}
@@ -241,8 +336,17 @@ def assess_batch(
 
 
 def _blank(value: Any) -> bool:
-    """An absent cell: ``None``, or the NaN pandas reads for an empty CSV cell."""
-    return value is None or (isinstance(value, float) and math.isnan(value))
+    """An absent cell: ``None``, empty/whitespace string, ``pd.NA``, or ``NaN``."""
+    if value is None or value is pd.NA:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, numbers.Real) and not _is_bool_scalar(value):
+        try:
+            return math.isnan(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return False
+    return False
 
 
 class BatchRowsFailedWarning(UserWarning):
@@ -372,6 +476,17 @@ def report_to_json(
         reason = f"Charge injection limit not evaluated: {cic.summary}"
         null_reasons["results.max_current_cic_uA"] = reason
         null_reasons["results.cic_limit_uC_cm2"] = reason
+    provenance = _provenance(calc.material)
+    if calc.counter_electrode is not None:
+        counter_mat = (
+            calc.counter_electrode.material
+            if isinstance(calc.counter_electrode.material, Material)
+            else get_material(calc.counter_electrode.material)
+        )
+        provenance["counter"] = {
+            "material": counter_mat.key,
+            **_provenance(counter_mat),
+        }
     payload = {
         "electrode": electrode_to_dict(calc.e),
         "protocol": protocol,
@@ -383,7 +498,7 @@ def report_to_json(
         "settings": calculator_settings(calc, counter_always=True),
         "results": results,
         "null_reasons": null_reasons,
-        "provenance": _provenance(calc.material),
+        "provenance": provenance,
         # Top-level rather than inside ``results``: ``results`` is ``calc.report()``,
         # whose keys become the columns of a sweep CSV, and a list is not a CSV cell.
         "not_evaluated": [c.name for c in assessment.not_evaluated],
@@ -513,4 +628,4 @@ def current_sweep(
         protocol = replace(base_protocol, current_uA=float(current))
         calc = SafetyCalculator(electrode, protocol, **calculator_kwargs)
         rows.append({"current_uA": float(current), **calc.report()})
-    return _frame(rows)
+    return _frame(rows, columns=["current_uA", *_result_columns()])

@@ -46,8 +46,9 @@ import math
 import numbers
 import platform
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
+
+from . import _repro
 
 if TYPE_CHECKING:  # pragma: no cover
     from .safety.assessment import SafetyCalculator
@@ -83,6 +84,12 @@ class AuditRecord:
     model_constants: dict[str, str] = field(default_factory=dict)
     """Version 3: one SHA-256 per module in :data:`MODEL_CONSTANT_MODULES`; see
     :func:`model_constants`."""
+    constants_v6: dict[str, Any] = field(default_factory=dict)
+    """Version 6: water-window and chronic-threshold provenance flags (verified,
+    reference, scale, mechanism, inherited_from) and dropped constants."""
+
+    def __post_init__(self) -> None:
+        _validate_payload_version(self.payload_version)
 
     def payload(self) -> dict[str, Any]:
         """The parts of the record the digest is taken over.
@@ -103,6 +110,8 @@ class AuditRecord:
         if self.payload_version >= 3:
             body["answer"] = self.answer
             body["model_constants"] = self.model_constants
+        if self.payload_version >= 6:
+            body["constants_v6"] = self.constants_v6
         return body
 
     def compute_digest(self) -> str:
@@ -167,34 +176,64 @@ class AuditRecord:
         return _diff("", self.payload(), other.payload())
 
 
+def _strict_equal(a: Any, b: Any) -> bool:
+    """Equality that does not equate ``bool`` with ``int``/``float`` (``0 != False``)."""
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    if isinstance(a, dict) and isinstance(b, dict):
+        if a.keys() != b.keys():
+            return False
+        return all(_strict_equal(a[k], b[k]) for k in a)
+    if isinstance(a, list | tuple) and isinstance(b, list | tuple):
+        if type(a) is not type(b) or len(a) != len(b):
+            return False
+        return all(_strict_equal(x, y) for x, y in zip(a, b, strict=True))
+    return bool(a == b)
+
+
 def _diff(path: str, a: Any, b: Any) -> list[str]:
     """Leaf-level differences between two JSON-shaped values."""
-    if a == b:
+    if _strict_equal(a, b):
         return []
     if isinstance(a, dict) and isinstance(b, dict):
         out: list[str] = []
         for key in sorted(set(a) | set(b), key=str):
-            out += _diff(f"{path}.{key}" if path else str(key), a.get(key), b.get(key))
+            subpath = f"{path}.{key}" if path else str(key)
+            if key not in a:
+                out.append(f"{subpath}: <missing> -> {b[key]!r}")
+            elif key not in b:
+                out.append(f"{subpath}: {a[key]!r} -> <missing>")
+            else:
+                out += _diff(subpath, a[key], b[key])
         return out
     return [f"{path}: {a!r} -> {b!r}"]
 
 
-PAYLOAD_VERSION = 5
+PAYLOAD_VERSION = 6
 """The payload :func:`record` writes (ledger 77, S-10; version 3, ledger 155; version 4,
-ledger 160; version 5, ledger 195: the payload of version 4, with its numbers hashed as
-floats)."""
+ledger 160; version 5, ledger 195: numbers hashed as floats; version 6: adds
+water-window and chronic-threshold provenance flags while preserving v1-v5 records)."""
+
+
+def _validate_payload_version(version: Any) -> int:
+    if isinstance(version, bool) or not isinstance(version, int) or not (1 <= version <= PAYLOAD_VERSION):
+        raise ValueError(
+            f"payload_version must be an integer in 1..{PAYLOAD_VERSION}, got {version!r}"
+        )
+    return version
 
 
 def _numbers_as_floats(value: Any) -> Any:
-    """``value`` with every real number (not bool) made a builtin float and every
-    NumPy boolean made a builtin bool, for a digest that does not depend on how a number
-    was typed (ledgers 195, 198)."""
+    """``value`` with every real number (not bool) made a builtin float (with ``-0.0``
+    normalised to ``0.0``) and every NumPy boolean made a builtin bool, for a digest that
+    does not depend on how a number was typed (ledgers 195, 198)."""
     if isinstance(value, bool) or (
         type(value).__module__ == "numpy" and type(value).__name__ in ("bool", "bool_")
     ):
         return bool(value)
     if isinstance(value, numbers.Real):
-        return float(value)
+        f = float(value)
+        return 0.0 if f == 0.0 else f
     if isinstance(value, dict):
         return {k: _numbers_as_floats(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
@@ -340,6 +379,7 @@ def record(
     ``payload_version=1`` builds the record as it was before the conditions joined the
     digest, which is what :func:`reproduces` does to check a version 1 record.
     """
+    _validate_payload_version(payload_version)
     # Imported here rather than at module scope: the package __init__ imports this
     # module, so a top-level import of __version__ would be circular.
     from . import __version__
@@ -390,9 +430,26 @@ def record(
     if payload_version >= 3:
         answer = answer_of(calc, payload_version)
         hashes = model_constants()
+    constants_v6: dict[str, Any] = {}
+    if payload_version >= 6:
+        ww = material.water_window
+        ct = material.chronic_threshold
+        constants_v6 = {
+            "water_window_verified": ww.verified if ww is not None else None,
+            "water_window_reference": ww.reference if ww is not None else None,
+            "water_window_scale": ww.scale if ww is not None else None,
+            "water_window_inherited_from": (ww.inherited_from or None) if ww is not None else None,
+            "chronic_threshold_verified": ct.verified if ct is not None else None,
+            "chronic_threshold_reference": ct.reference if ct is not None else None,
+            "chronic_threshold_mechanism": ct.mechanism if ct is not None else None,
+            "chronic_threshold_inherited_from": (
+                (ct.inherited_from or None) if ct is not None else None
+            ),
+            "material_dropped": list(material.dropped),
+        }
     rec = AuditRecord(
         package_version=__version__,
-        timestamp_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        timestamp_utc=_repro.build_time().isoformat(timespec="seconds"),
         python_version=platform.python_version(),
         electrode=electrode_to_dict(calc.e),
         protocol=asdict(calc.p),
@@ -407,9 +464,23 @@ def record(
         constants_v2=constants_v2,
         answer=answer,
         model_constants=hashes,
+        constants_v6=constants_v6,
     )
     # Frozen dataclass: rebuild with the digest filled in.
     return AuditRecord(**{**asdict(rec), "digest": rec.compute_digest()})
+
+
+_CORE_RESULT_KEYS = frozenset(
+    {
+        "area_cm2",
+        "charge_uC",
+        "charge_density_uC_cm2",
+        "shannon_metric",
+        "limiting_current_uA",
+        "limiting_mechanism",
+        "status",
+    }
+)
 
 
 def load(text: str) -> AuditRecord:
@@ -418,13 +489,44 @@ def load(text: str) -> AuditRecord:
     A ``null`` duration explained in ``null_reasons`` is a continuous train and becomes
     ``inf`` again, so the digest is recomputed over what it was computed over.
     """
-    body = json.loads(text)
-    null_reasons = body.pop("null_reasons", {}) or {}
+    try:
+        body = json.loads(text)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise ValueError(f"invalid audit record JSON: {exc}") from exc
+    if not isinstance(body, dict):
+        raise ValueError(
+            f"audit record JSON must be an object, got {type(body).__name__}"
+        )
+    null_reasons = body.pop("null_reasons", None)
+    if null_reasons is None:
+        null_reasons = {}
+    elif not isinstance(null_reasons, dict):
+        raise ValueError(
+            f"audit record 'null_reasons' must be an object, got {type(null_reasons).__name__}"
+        )
+    protocol = body.get("protocol")
+    if protocol is not None and not isinstance(protocol, dict):
+        raise ValueError(
+            f"audit record 'protocol' must be an object, got {type(protocol).__name__}"
+        )
     if (
-        body.get("protocol", {}).get("train_duration_s") is None
+        isinstance(protocol, dict)
+        and protocol.get("train_duration_s") is None
         and "protocol.train_duration_s" in null_reasons
     ):
-        body["protocol"] = {**body["protocol"], "train_duration_s": math.inf}
+        body["protocol"] = {**protocol, "train_duration_s": math.inf}
+    allowed = {f.name for f in dataclasses.fields(AuditRecord)}
+    unknown = sorted(set(body) - allowed)
+    if unknown:
+        raise ValueError(f"unknown audit record field(s): {unknown}")
+    required = {
+        f.name
+        for f in dataclasses.fields(AuditRecord)
+        if f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING
+    }
+    missing = sorted(required - set(body))
+    if missing:
+        raise ValueError(f"missing required audit record field(s): {missing}")
     return AuditRecord(**body)
 
 
@@ -432,10 +534,11 @@ def reproduces(original: AuditRecord, calc: SafetyCalculator) -> tuple[bool, lis
     """Whether a calculator reproduces a stored record, and what differs if not.
 
     The usual failure is not a mistake but a correction: a constant moved between
-    versions. The differences read ``"path: recorded -> now"``. The stored results are
+    versions. The differences read ``"path: recorded -> now"``. The stored record's own
+    digest is verified first so a tampered digest cannot pass. The stored results are
     compared key by key at every payload version, so an old record whose answer moved
-    fails and names the value (ledger 155); a key only one side has is not compared. A
-    package-version difference is listed beside a failure but is not one by itself; see
+    fails and names the value (ledger 155); an empty or truncated results map also fails.
+    A package-version difference is listed beside a failure but is not one by itself; see
     the module docstring.
 
     What a record can check is what it stored. Version 1 and 2 records compare only their
@@ -444,16 +547,34 @@ def reproduces(original: AuditRecord, calc: SafetyCalculator) -> tuple[bool, lis
     reproduces for them. Version 3 records see every check; version 4 records also see the
     interval over the published ranges and the limit per check kind (ledgers 160, 161).
     """
+    _validate_payload_version(original.payload_version)
     # At the stored record's own payload version, so a version 1 record is checked the way
     # it was made (ledger 77, S-10).
     fresh = record(calc, payload_version=original.payload_version)
-    diffs = original.differences_from(fresh)
-    shared = sorted(set(original.results) & set(fresh.results))
-    diffs += _diff(
-        "results",
-        {key: original.results[key] for key in shared},
-        {key: fresh.results[key] for key in shared},
-    )
+    diffs: list[str] = []
+    if not original.digest_matches:
+        diffs.append(
+            f"digest: stored {original.digest!r} does not match stored payload "
+            f"{original.compute_digest()!r}"
+        )
+    diffs += original.differences_from(fresh)
+    if not isinstance(original.results, dict) or not original.results:
+        diffs.append("results: stored record carries no results to verify")
+    elif original.payload_version >= 4:
+        diffs += _diff("results", original.results, fresh.results)
+    else:
+        missing_core = sorted(_CORE_RESULT_KEYS - set(original.results))
+        for key in missing_core:
+            diffs.append(f"results.{key}: <missing> -> {fresh.results.get(key)!r}")
+        extra_keys = sorted(set(original.results) - set(fresh.results))
+        for key in extra_keys:
+            diffs.append(f"results.{key}: {original.results[key]!r} -> <missing>")
+        shared = sorted(set(original.results) & set(fresh.results))
+        diffs += _diff(
+            "results",
+            {key: original.results[key] for key in shared},
+            {key: fresh.results[key] for key in shared},
+        )
     failing = [d for d in diffs if not d.startswith("package_version:")]
     if not failing:
         return True, []

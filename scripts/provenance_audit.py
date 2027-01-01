@@ -51,6 +51,10 @@ def audit() -> list[str]:
             )
         if material.water_window is None:
             gaps.append(f"{material.key}: no water window on record")
+        elif not material.water_window.verified:
+            gaps.append(f"{material.key}: water window not primary-sourced")
+        if material.chronic_threshold is not None and not material.chronic_threshold.verified:
+            gaps.append(f"{material.key}: chronic threshold not primary-sourced")
 
     if not BRAIN.fully_verified:
         missing = [

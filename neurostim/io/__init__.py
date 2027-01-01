@@ -1,5 +1,7 @@
 """Import and export: batch tables, external FEM fields, and PDF reports."""
 
+from __future__ import annotations
+
 from . import fem, report, tabular
 from .fem import FEMField, compare_with_point_source, load_field, save_field
 from .report import build_report

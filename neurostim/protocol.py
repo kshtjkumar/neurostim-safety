@@ -24,7 +24,7 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
-from .geometry.base import _coerce_float
+from .geometry.base import _coerce_bool, _coerce_float
 from .units import charge_uC
 
 Waveform = Literal["biphasic", "monophasic"]
@@ -156,7 +156,9 @@ class StimProtocol:
             "train_duty_cycle",
         ):
             object.__setattr__(self, name, _coerce_float(name, getattr(self, name)))
-        object.__setattr__(self, "anodic_first", bool(self.anodic_first))
+        object.__setattr__(
+            self, "anodic_first", _coerce_bool("anodic_first", self.anodic_first)
+        )
         for name in ("current_uA", "pulse_width_us", "frequency_hz"):
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
