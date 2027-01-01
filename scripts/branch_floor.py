@@ -67,9 +67,9 @@ class ModuleCoverage:
 
 
 def percent(covered: int, points: int) -> float:
-    """Percentage covered, with an empty denominator reported as fully covered."""
+    """Percentage covered, returning 0.0 when no branch points were measured."""
     if points == 0:
-        return 100.0
+        return 0.0
     return 100.0 * covered / points
 
 
@@ -150,6 +150,10 @@ def main(argv: list[str] | None = None) -> int:
 
     modules = aggregate(load(args.json))
     covered, points = totals(modules)
+    if points == 0:
+        _abort(
+            f"error: {args.json} contains 0 branch points; refusing to pass an empty report"
+        )
     overall = percent(covered, points)
 
     print(render(modules))

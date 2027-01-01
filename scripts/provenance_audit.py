@@ -90,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="exit non-zero when any provenance gap remains",
+        help="exit non-zero when provenance gaps differ from KNOWN_GAPS (new or closed gaps)",
     )
     args = parser.parse_args(argv)
 
@@ -115,12 +115,15 @@ def main(argv: list[str] | None = None) -> int:
 
     new = [gap for gap in gaps if gap not in KNOWN_GAPS]
     closed = [gap for gap in KNOWN_GAPS if gap not in gaps]
-    if args.strict and (new or closed):
+    if new or closed:
+        prefix = "--strict: " if args.strict else "WARNING: "
         for gap in new:
-            print(f"--strict: new gap not in KNOWN_GAPS: {gap}")
+            print(f"{prefix}new gap not in KNOWN_GAPS: {gap}")
         for gap in closed:
-            print(f"--strict: closed gap still in KNOWN_GAPS, remove it: {gap}")
-        return 1
+            print(f"{prefix}closed gap still in KNOWN_GAPS, remove it: {gap}")
+        if args.strict:
+            return 1
+        return 0
     print("\nThese are documented limitations (KNOWN_GAPS), not regressions.")
     return 0
 

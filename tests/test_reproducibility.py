@@ -100,7 +100,9 @@ def test_the_pinned_date_reaches_every_artifact_that_carries_one(
         assert b"D:20090213233130" in blob, f"{name} creation date not pinned to the epoch"
 
 
-def test_the_visible_byline_follows_the_pinned_date(tmp_path: Path) -> None:
+def test_the_visible_byline_follows_the_pinned_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The PDF prints "Generated <stamp>" in its own body, to the minute.
 
     Byte-identity across two back-to-back runs is otherwise luck: the two runs land in
@@ -115,12 +117,9 @@ def test_the_visible_byline_follows_the_pinned_date(tmp_path: Path) -> None:
     from neurostim import DiscElectrode, SafetyCalculator, StimProtocol
     from neurostim.io.report import build_report
 
-    os.environ["SOURCE_DATE_EPOCH"] = PINNED_EPOCH
-    try:
-        calc = SafetyCalculator(DiscElectrode(200.0, "Pt"), StimProtocol(20, 200, 130, 1))
-        out = build_report(calc, tmp_path / "r.pdf")
-    finally:
-        del os.environ["SOURCE_DATE_EPOCH"]
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", PINNED_EPOCH)
+    calc = SafetyCalculator(DiscElectrode(200.0, "Pt"), StimProtocol(20, 200, 130, 1))
+    out = build_report(calc, tmp_path / "r.pdf")
 
     text = subprocess.run(
         ["pdftotext", "-layout", str(out), "-"], capture_output=True, text=True, check=True

@@ -1,8 +1,12 @@
 # Security note: no `github.event.*` value is interpolated into any `run:` block.
 name: Mutation
 
-# A full run is about an hour, so it is not a per-push gate: it runs on demand and weekly.
-# The committed docs/audit/mutation_results.json is the record; this job re-measures it.
+# A full run takes ~2-4 hours on a 2-vCPU runner (timeout-minutes: 300), so it is not a
+# per-push gate: it runs on demand and weekly. The committed docs/audit/mutation_results.json
+# is the historical 31a8db4 baseline; this job enforces the gate against the current codebase
+# (all 26 named mutants plus 160 AST mutants sampled from current SCOPE sites with SEED).
+# Because adding/editing code shifts the enumerated AST site list, pre-register a fresh
+# --seed in a commit message before committing a new official measurement (CONTRIBUTING.md).
 on:
   workflow_dispatch:
   schedule:
@@ -52,6 +56,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           MPLBACKEND: Agg
-        # 26 named mutants must all be killed; >= 85 % of 160 generated ones (the measured
-        # floor on the official seed 20260930; the target is 90 %, ledger 182).
+        # 26 named mutants must all be killed; >= 85 % of 160 generated mutants sampled
+        # from current SCOPE AST sites (historical floor measured on seed 20260930 at
+        # 31a8db4; target is 90 %, ledger 182; pre-register a fresh seed for a new record).
         run: xvfb-run -a python scripts/mutation.py --workers 2 --output mutation_results.json

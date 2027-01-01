@@ -24,7 +24,7 @@ pip install -e ".[all]"     # library + PyQt6 GUI + PDF reports
 pip install -e .            # library only
 ```
 
-Python ≥ 3.10. Core dependencies: numpy, scipy, matplotlib, pandas.
+Python ≥ 3.10. Core dependencies: numpy, scipy, matplotlib, pandas, pillow.
 
 ## Quick start
 

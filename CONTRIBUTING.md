@@ -21,8 +21,8 @@ along with the fixes the new version needs.
 Every commit must pass all of these, each checked for its own exit code:
 
 ```bash
-ruff check neurostim tests examples
-mypy neurostim tests
+ruff check neurostim tests examples scripts
+mypy neurostim tests scripts
 python scripts/ledger_check.py
 python scripts/regenerate_example_output.py --check
 python scripts/provenance_audit.py --strict

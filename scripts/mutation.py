@@ -531,7 +531,7 @@ class Outcome:
     id: str
     path: str
     description: str
-    status: str  # killed | survived | stale | timeout
+    status: str  # killed | survived | stale | timeout | error
     stage: str = ""
     exit_code: int | None = None
     seconds: float = 0.0
@@ -607,6 +607,37 @@ kill. That is the harness observing its own bookkeeping, not a test of the arith
 of seed 20260930's 143 kills at 31a8db4 were this and nothing else (ledger 190)."""
 
 
+def validate_harness_tests(work: Path = REPO_ROOT) -> None:
+    """Verify every node ID in ``HARNESS_TESTS`` still exists in the test suite.
+
+    ``pytest --deselect`` silently ignores missing node IDs, so renaming a test class
+    would re-admit harness tests into mutation runs without warning (ledger 190).
+    """
+    for node_id in HARNESS_TESTS:
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "--collect-only",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                node_id,
+            ],
+            cwd=work,
+            env=_env(work),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            raise ValueError(
+                f"HARNESS_TESTS entry {node_id!r} could not be collected "
+                f"(pytest exit {done.returncode}): {done.stdout.strip()} {done.stderr.strip()}"
+            )
+
+
 def _pytest(work: Path, targets: list[str], timeout: float) -> tuple[int | None, float]:
     start = time.monotonic()
     try:
@@ -641,9 +672,17 @@ def run_one(mutant: Mutant, work: Path, timeout: float) -> Outcome:
             if code is None:
                 outcome.status, outcome.stage = "timeout", stage
                 break
-            if code not in (0, 5):
+            if code == 1:
                 outcome.status, outcome.stage, outcome.exit_code = "killed", stage, code
                 break
+            if code == 0:
+                continue
+            if code == 5 and stage == "related":
+                continue
+            # Exit codes 2 (interrupted/collection error), 3 (internal error),
+            # 4 (usage error), or 5 on the full suite are not genuine test kills.
+            outcome.status, outcome.stage, outcome.exit_code = "error", stage, code
+            break
         outcome.seconds = round(total, 1)
     finally:
         target.write_text(original, encoding="utf-8")
@@ -657,6 +696,7 @@ def run(mutants: list[Mutant], workers: int, timeout: float) -> list[Outcome]:
     spaces = [_make_workspace(files) for _ in range(workers)]
     try:
         _check_isolation(spaces[0])
+        validate_harness_tests(spaces[0])
         code, seconds = _pytest(spaces[0], ["tests"], timeout)
         if code != 0:
             raise SystemExit(f"the unmutated suite does not pass in the workspace ({code})")
@@ -702,6 +742,9 @@ def gate(report: dict) -> list[str]:
     stale = [o["id"] for o in generated if o["status"] == "stale"]
     if stale:
         reasons.append(f"{len(stale)} generated mutants are stale")
+    errors = [o["id"] for o in generated if o["status"] == "error"]
+    if errors:
+        reasons.append(f"{len(errors)} generated mutants errored (non-kill pytest exit)")
     score = killed / len(generated) if generated else 0.0
     if score < GENERATED_FLOOR:
         reasons.append(f"generated score {score:.1%} is below {GENERATED_FLOOR:.0%}")

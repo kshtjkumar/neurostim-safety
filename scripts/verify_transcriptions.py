@@ -219,19 +219,27 @@ def _renderings(value: str) -> list[str]:
     return sorted(out)
 
 
+def _pattern_for(candidate: str) -> str:
+    """Regex matching ``candidate`` with flexible internal whitespace and digit boundaries.
+
+    Splitting before escaping avoids leaving literal backslashes before ``\\s*`` (which
+    prevented space-stripped forms like ``50Hz`` or ``0.5cm2`` from matching). Leading
+    and trailing digit lookarounds prevent bare numbers from matching inside larger
+    numbers (e.g. ``2`` in ``2006``, ``800`` in ``1800``, or ``0.37`` in ``10.375``).
+    """
+    parts = candidate.split()
+    body = r"\s*".join(re.escape(part) for part in parts)
+    prefix = r"(?<!\d)(?<!\d\.)" if candidate and candidate[0].isdigit() else ""
+    suffix = r"(?!\d)(?!\.\d)" if candidate and candidate[-1].isdigit() else ""
+    return f"{prefix}{body}{suffix}"
+
+
 def check(claim: Claim, text: str) -> bool:
     """Whether any accepted rendering of the value appears in the text."""
     candidates: list[str] = []
     for base in (claim.value, *claim.alternates):
         candidates.extend(_renderings(base))
-    for candidate in candidates:
-        if candidate in text:
-            return True
-        # PDFs frequently split digits from units or insert spaces.
-        loose = re.sub(r"\s+", r"\\s*", re.escape(candidate))
-        if re.search(loose, text):
-            return True
-    return False
+    return any(re.search(_pattern_for(candidate), text) for candidate in candidates)
 
 
 def main(argv: list[str] | None = None) -> int:

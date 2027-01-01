@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -206,6 +207,13 @@ class TestD4AndD5OverRecoveryActiveAndCounterChecks:
         over_a = over.assess()
 
         # Monotone: over-recovery cannot relax any active or counter charge ceiling.
+        expected_finite = {
+            "Charge injection limit",
+            "Counter charge injection",
+            "Shannon criterion",
+        }
+        if material == "Pt":
+            expected_finite.add("Chronic degradation")
         for name in (
             "Charge injection limit",
             "Counter charge injection",
@@ -214,33 +222,38 @@ class TestD4AndD5OverRecoveryActiveAndCounterChecks:
         ):
             c_bal = next(c for c in bal_a.checks if c.name == name)
             c_over = next(c for c in over_a.checks if c.name == name)
-            if math.isfinite(c_bal.ceiling_uA) and math.isfinite(c_over.ceiling_uA):
+            if name in expected_finite:
+                assert math.isfinite(c_bal.ceiling_uA) and c_bal.ceiling_uA > 0.0, (name, material)
+                assert math.isfinite(c_over.ceiling_uA) and c_over.ceiling_uA > 0.0, (
+                    name,
+                    material,
+                    r_a,
+                )
                 assert c_over.ceiling_uA <= c_bal.ceiling_uA + 1e-12, (name, material, r_a)
+            else:
+                assert math.isinf(c_bal.ceiling_uA) and math.isinf(c_over.ceiling_uA)
 
         # Headline and per-check ceilings match the independent binary-search oracle.
         oracle_all = fail_ceiling_uA(over, names=ORACLE_LIMIT_BEARING)
         assert over_a.limiting_current_uA == pytest.approx(oracle_all, rel=1e-9)
-        for name in (
-            "Charge injection limit",
-            "Counter charge injection",
-            "Shannon criterion",
-            "Chronic degradation",
-        ):
+        for name in sorted(expected_finite):
             chk = next(c for c in over_a.checks if c.name == name)
-            if math.isfinite(chk.ceiling_uA) and chk.ceiling_uA > 0.0:
-                oracle_c = fail_ceiling_uA(over, names=frozenset({name}))
-                assert chk.ceiling_uA == pytest.approx(oracle_c, rel=1e-9), (
-                    name,
-                    material,
-                    anodic_first,
-                    r_a,
-                )
+            assert math.isfinite(chk.ceiling_uA) and chk.ceiling_uA > 0.0
+            oracle_c = fail_ceiling_uA(over, names=frozenset({name}))
+            assert chk.ceiling_uA == pytest.approx(oracle_c, rel=1e-9), (
+                name,
+                material,
+                anodic_first,
+                r_a,
+            )
 
         # Counter detail and counter_charge.max_current_uA stay consistent with check.ceiling_uA.
         assert over_a.counter_charge is not None
         cc = next(c for c in over_a.checks if c.name == "Counter charge injection")
         assert over_a.counter_charge.max_current_uA == pytest.approx(cc.ceiling_uA, rel=1e-12)
-        assert f"{int(cc.ceiling_uA)}"[:2] in cc.detail or "uA" in cc.detail
+        from neurostim.safety._limits import format_limit
+
+        assert f"max current {format_limit(cc.ceiling_uA)} uA" in cc.detail
 
         # Headline limiting_current_uA stays inside limiting_current_interval_uA.
         assert over_a.limiting_current_uA is not None
@@ -655,7 +668,7 @@ class TestD14AndD15PdfEscapingAndConsistency:
             assert "SIROF" in mono_text
 
             bal_text = subprocess.check_output([pdftotext, str(pdf_bal), "-"], text=True)
-            assert "0.0000" in bal_text or "0 µA" in bal_text or "0 uA" in bal_text
+            assert re.search(r"Net DC\s+0(?:\.0+)?\s*(?:µA|uA|\xb5A)", bal_text), bal_text
 
 
 class TestD16D17D18D19VisualisationAndStyle:
@@ -821,7 +834,7 @@ class TestD20AndD21AuditProvenanceAndPaper:
 
     def test_d21_paper_coverage_and_word_count(self) -> None:
         paper = (Path(__file__).resolve().parents[1] / "paper.md").read_text()
-        assert "84.77 %" in paper
+        assert "85.65 %" in paper
         body = paper.split("---", 2)[2]
         words = len(body.split())
         assert 250 <= words <= 1000

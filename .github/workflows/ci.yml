@@ -102,12 +102,12 @@ jobs:
           python -m pip install "numpy==2.4.1"
 
       - name: Ruff
-        run: ruff check neurostim tests examples
+        run: ruff check neurostim tests examples scripts
 
       - name: Mypy
-        # The tests are type-checked too (T26): a test that reads an Optional without
-        # narrowing it fails on None with an AttributeError instead of an assertion.
-        run: mypy neurostim tests
+        # The tests and scripts are type-checked too (T26): a test that reads an Optional
+        # without narrowing it fails on None with an AttributeError instead of an assertion.
+        run: mypy neurostim tests scripts
 
       - name: Generated README transcript is current
         # The README quick-start block is output, not prose. It was stale by a whole
@@ -171,10 +171,10 @@ jobs:
           coverage json -o coverage.json
 
       - name: Enforce the branch-point floor
-        # G3, met at C7.6: 84.77 % measured (562/663 points; the audit baseline was
-        # 48.30 %), and every module of >= 4 points at or above 60 %. Raise it as coverage
-        # rises; never lower it.
-        run: python scripts/branch_floor.py --json coverage.json --min 84.0 --module-min 60 --module-min-points 4
+        # G3, met at C7.6 (84.77 %, 562/663) and raised in 0.16.1: 85.65 % measured
+        # (812/948 points; the audit baseline was 48.30 %), and every module of >= 4 points
+        # at or above 60 %. Raise it as coverage rises; never lower it.
+        run: python scripts/branch_floor.py --json coverage.json --min 85.0 --module-min 60 --module-min-points 4
 
   api-docs:
     name: API reference builds cleanly
@@ -274,17 +274,19 @@ jobs:
 
           warnings.simplefilter("error", SetuptoolsDeprecationWarning)
 
-          dist = Path(os.environ["RUNNER_TEMP"]) / "dist"
+          root = Path(os.environ["RUNNER_TEMP"])
+          dist = root / "dist"
+          unpacked = root / "unpacked"
           dist.mkdir(parents=True, exist_ok=True)
+          unpacked.mkdir(parents=True, exist_ok=True)
+
           sdist_name = build_meta.build_sdist(str(dist))
-          wheel_name = build_meta.build_wheel(str(dist))
-
-          with zipfile.ZipFile(dist / wheel_name) as zf:
-              wheel_names = set(zf.namelist())
-          assert "neurostim/py.typed" in wheel_names, "neurostim/py.typed missing from wheel"
-
           with tarfile.open(dist / sdist_name, "r:gz") as tf:
               sdist_names = tf.getnames()
+              if hasattr(tarfile, "data_filter"):
+                  tf.extractall(unpacked, filter="data")
+              else:
+                  tf.extractall(unpacked)
           prefix = next(n.split("/")[0] for n in sdist_names if "/" in n) + "/"
           rel = {n[len(prefix):] for n in sdist_names if n.startswith(prefix)}
           assert "tests/oracles/__init__.py" in rel, "tests/oracles/__init__.py missing from sdist"
@@ -294,14 +296,22 @@ jobs:
           assert not any(
               n == "softwarex" or n.startswith("softwarex/") for n in rel
           ), "softwarex/ must not be packaged in sdist"
+
+          # Build wheel from the unpacked sdist to prove standalone sdist buildability.
+          sdist_roots = [p for p in unpacked.iterdir() if p.is_dir()]
+          assert len(sdist_roots) == 1, sdist_roots
+          os.chdir(sdist_roots[0])
+          wheel_name = build_meta.build_wheel(str(dist))
+
+          with zipfile.ZipFile(dist / wheel_name) as zf:
+              wheel_names = set(zf.namelist())
+          assert "neurostim/py.typed" in wheel_names, "neurostim/py.typed missing from wheel"
           PY
 
       - name: Test unpacked sdist standalone
         env:
           MPLBACKEND: Agg
         run: |
-          mkdir -p "$RUNNER_TEMP/unpacked"
-          tar -xzf "$RUNNER_TEMP"/dist/*.tar.gz -C "$RUNNER_TEMP/unpacked"
           python -m pip install --no-deps --force-reinstall "$RUNNER_TEMP"/dist/*.whl
           cd "$RUNNER_TEMP"/unpacked/neurostim_safety-*
           pytest -q tests/test_reproducibility.py tests/test_oracles.py

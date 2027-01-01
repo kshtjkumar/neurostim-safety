@@ -66,6 +66,14 @@ _HASH = re.compile(r"^[0-9a-f]{7,40}$")
 _ENTRY_LABEL = re.compile(r"^(\d+)(?:[/(].*)?$")
 
 
+def commit_hashes(cell: str) -> list[str]:
+    """Commit hash(es) recorded in a Commit cell (single or comma-separated)."""
+    parts = [part.strip().strip("`") for part in cell.split(",") if part.strip()]
+    if parts and all(_HASH.match(part) for part in parts):
+        return parts
+    return []
+
+
 @dataclass(frozen=True)
 class Row:
     """One data row of the ledger table."""
@@ -258,7 +266,7 @@ def check(ledger_text: str, plan_text: str) -> Outcome:
                 f"(write it as '\\|'): {row.fields[0]!r}"
             )
 
-    numbers = [row.number for row in table.entries]
+    numbers = [row.number for row in table.entries if row.number is not None]
     duplicates = sorted({n for n in numbers if numbers.count(n) > 1})
     if duplicates:
         failures.append(f"duplicate entry numbers: {duplicates}")
@@ -273,7 +281,9 @@ def check(ledger_text: str, plan_text: str) -> Outcome:
     unscheduled = sorted(
         row.number
         for row in table.entries
-        if row.severity != PLAN_DEFECT_SEVERITY and row.number not in scheduled
+        if row.number is not None
+        and row.severity != PLAN_DEFECT_SEVERITY
+        and row.number not in scheduled
     )
     if unscheduled:
         failures.append(
@@ -281,7 +291,9 @@ def check(ledger_text: str, plan_text: str) -> Outcome:
             f"be scheduled or declared a {PLAN_DEFECT_SEVERITY} entry"
         )
 
-    recorded = [row for row in table.entries if _HASH.match(row.commit)]
+    recorded = [
+        (row, sha) for row in table.entries for sha in commit_hashes(row.commit)
+    ]
     scope, reason = history_scope()
     if scope == ABSENT:
         if recorded:
@@ -292,19 +304,24 @@ def check(ledger_text: str, plan_text: str) -> Outcome:
         return Outcome(failures, notices)
 
     hash_map = load_hash_map()
-    unresolved = [row for row in recorded if not commit_exists(row.commit, hash_map)]
+    unresolved = [
+        (row, sha) for row, sha in recorded if not commit_exists(sha, hash_map)
+    ]
     if scope == SHALLOW:
         if unresolved:
+            entries = sorted(
+                {row.number for row, _ in unresolved if row.number is not None}
+            )
             notices.append(
                 f"{len(unresolved)} of {len(recorded)} recorded commit id(s) could not "
                 f"be resolved and were NOT treated as failures: {reason}. The rest were "
-                f"checked. Entries: {[row.number for row in unresolved]}"
+                f"checked. Entries: {entries}"
             )
         return Outcome(failures, notices)
 
-    for row in unresolved:
+    for row, sha in unresolved:
         failures.append(
-            f"entry {row.number} records commit {row.commit}, which does not exist in "
+            f"entry {row.number} records commit {sha}, which does not exist in "
             f"this repository"
         )
     return Outcome(failures, notices)

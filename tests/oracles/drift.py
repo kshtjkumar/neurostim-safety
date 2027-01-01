@@ -10,8 +10,10 @@ charge-balanced waveform. On the audit's case -- a clinical band, 3000 uA at 90 
 Two independent routes to that number live here.
 
 :func:`drift_time_s` adds one pulse's charge at a time and asks, after each, whether the
-potential has left the window. It evaluates no formula for the answer: it is a loop over
-pulses, so it is an oracle for the closed form rather than a restatement of it.
+potential has strictly exceeded ``window_V`` (matching the closed water-window convention
+``cathodic_V <= V <= anodic_V`` used by :func:`partial_recovery_exit_time_s`). It
+evaluates no formula for the answer: it is a loop over pulses, so it is an oracle for the
+closed form rather than a restatement of it.
 
 :func:`drift_time_s_closed_form` is the continuous limit, ``t = window * C / J_dc``. The
 two agree to within the duration of one pulse by construction, which is the strongest
@@ -48,10 +50,12 @@ def drift_time_s(
     window_V: float,
     max_pulses: int = 100_000_000,
 ) -> float:
-    """Time at which the interface first leaves the window, by pulse-by-pulse accumulation.
+    """Time at which the interface first leaves the closed window (``potential_V > window_V``),
+    by pulse-by-pulse accumulation.
 
-    Returns ``inf`` if the window is not reached within ``max_pulses``, never a truncated
-    answer presented as a real one.
+    Uses strict ``>`` to match :func:`partial_recovery_exit_time_s` and the closed
+    ``WaterWindow.contains`` boundary. Returns ``inf`` if the window is not exited within
+    ``max_pulses``, never a truncated answer presented as a real one.
     """
     if frequency_hz <= 0.0:
         raise ValueError(f"frequency_hz must be > 0, got {frequency_hz!r}")
@@ -66,7 +70,7 @@ def drift_time_s(
     potential_V = 0.0
     for pulse in range(1, max_pulses + 1):
         potential_V += charge_per_pulse_C / capacitance_F
-        if potential_V >= window_V:
+        if potential_V > window_V:
             return pulse / frequency_hz
     return math.inf
 

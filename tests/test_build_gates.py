@@ -908,8 +908,8 @@ class TestTheCiToolchainIsPinnedAndComplete:
 
 
 def test_ci_type_checks_the_tests() -> None:
-    """C7.6, T26: the tests are type-checked with the package."""
-    assert "run: mypy neurostim tests\n" in _ci_job("lint")
+    """C7.6, T26: the tests and scripts are type-checked with the package."""
+    assert "run: mypy neurostim tests scripts\n" in _ci_job("lint")
 
 
 class TestTheChangelogCarriesARecallNotice:

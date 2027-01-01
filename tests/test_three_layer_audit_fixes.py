@@ -6,14 +6,18 @@ binary-search oracle rather than recomputing the package's own expression.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from oracles import drift as drift_oracle
 from oracles.fail_ceiling import LIMIT_BEARING as ORACLE_LIMIT_BEARING
 from oracles.fail_ceiling import fail_ceiling_uA
 
@@ -453,8 +457,16 @@ class TestLayer2EdgeCaseBlockersAndPolish:
             fig, tmp_path / "np_dpi", formats=("tiff",), dpi=cast(Any, np.int64(72)), close=True
         )
         assert len(written) == 1 and written[0].is_file()
+        fig2, ax2 = style.subplots()
+        ax2.plot([0, 1], [1, 0])
+        written_f = style.save_publication(
+            fig2, tmp_path / "float_dpi", formats=("svg",), dpi=72.5, close=True
+        )
+        assert len(written_f) == 1 and written_f[0].is_file()
+        with pytest.raises(ValueError, match="dpi"):
+            style.save_publication(fig2, tmp_path / "zero_dpi", dpi=0)
         with pytest.raises(TypeError, match="dpi"):
-            style.save_publication(fig, tmp_path / "bool_dpi", dpi=cast(Any, True))
+            style.save_publication(fig2, tmp_path / "bool_dpi", dpi=cast(Any, True))
 
     def test_edge_m5_gui_export_figure_closes_figure_on_save_error(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -590,4 +602,173 @@ class TestLayer2EdgeCaseBlockersAndPolish:
             bad = {**raw, field: 123}
             with pytest.raises(ValueError, match=field):
                 audit.load(json.dumps(bad))
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_script(name: str) -> Any:
+    path = REPO_ROOT / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"_test_{name}", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[f"_test_{name}"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TestLayer3VerificationAndGates:
+    """verif-M1..M15."""
+
+    def test_verif_m1_m2_verify_transcriptions_whitespace_and_digit_boundaries(self) -> None:
+        """verif-M1 & M2: Space-stripped forms match; bare numbers cannot match substrings."""
+        vt = _load_script("verify_transcriptions")
+        # M1: space-stripped forms now match.
+        assert vt.check(vt.Claim("50 Hz", "freq", "x"), "stimulated at 50Hz continuously")
+        assert vt.check(vt.Claim("0.5 cm2", "area", "x"), "electrode area 0.5cm2")
+
+        # M2: bare numbers do not false-match inside larger numbers.
+        assert not vt.check(vt.Claim("2", "k", "x"), "published in 2006 with value 1.2 or 2.5")
+        assert not vt.check(vt.Claim("800", "density", "x"), "value was 1800 or 8000 uC/cm2")
+        assert not vt.check(vt.Claim("0.37", "slope", "x"), "ratio 10.375 was observed")
+        assert vt.check(vt.Claim("2", "k", "x"), "damage observed at k = 2.")
+        assert vt.check(vt.Claim("800", "density", "x"), "reached 800 uC/cm2")
+        assert vt.check(vt.Claim("0.37", "slope", "x"), "slope 0.37 per unit")
+
+    def test_verif_m3_ledger_check_verifies_multi_hash_cells(self) -> None:
+        """verif-M3: Multi-hash cells are parsed and verified, rejecting fabricated pairs."""
+        lc = _load_script("ledger_check")
+        assert lc.commit_hashes("de4052e, c71d4b8") == ["de4052e", "c71d4b8"]
+        assert lc.commit_hashes("pending") == []
+
+        plan = "## 9. Ledger coverage\n| 1 | HIGH | x | p | fixed |\n## 10. Exit\n"
+        bad_ledger = (
+            "| # | Date | Severity | File:line | Defect | Fix | Commit |\n"
+            "|---|------|----------|-----------|--------|-----|--------|\n"
+            "| 1 | 2027-01-01 | HIGH | a.py | bug | fixed | deadbee, cafef00 |\n"
+        )
+        outcome = lc.check(bad_ledger, plan)
+        assert len(outcome.failures) == 2
+        assert any("deadbee" in f for f in outcome.failures)
+        assert any("cafef00" in f for f in outcome.failures)
+
+    def test_verif_m4_branch_floor_fails_on_zero_branch_points(self, tmp_path: Path) -> None:
+        """verif-M4: Empty coverage report with 0 points exits non-zero (exit 2)."""
+        bf = _load_script("branch_floor")
+        assert bf.percent(0, 0) == 0.0
+        empty = tmp_path / "empty.json"
+        empty.write_text(
+            json.dumps({"meta": {"branch_coverage": True}, "files": {}, "totals": {}}),
+            encoding="utf-8",
+        )
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "branch_floor.py"),
+                "--json",
+                str(empty),
+                "--min",
+                "0.0",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 2
+        assert "0 branch points" in res.stderr
+
+    def test_verif_m7_m8_m11_m15_ci_workflows_and_readme_metadata(self) -> None:
+        """verif-M7, M8, M11, M15: CI lints/typechecks scripts, README lists pillow, packaging."""
+        ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        assert "ruff check neurostim tests examples scripts" in ci
+        assert "mypy neurostim tests scripts" in ci
+        assert "SetuptoolsDeprecationWarning" in ci
+
+        mut_yml = (REPO_ROOT / ".github" / "workflows" / "mutation.yml").read_text(
+            encoding="utf-8"
+        )
+        assert "31a8db4" in mut_yml and "SCOPE" in mut_yml
+
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        assert "numpy, scipy, matplotlib, pandas, pillow" in readme
+
+    def test_verif_m12_provenance_audit_help_and_non_strict_regression_warning(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """verif-M12: Non-strict mode warns instead of printing 'not regressions' on new gaps."""
+        pa = _load_script("provenance_audit")
+        monkeypatch.setattr(pa, "audit", lambda: [*pa.KNOWN_GAPS, "Pt: synthetic new gap"])
+        rc = pa.main([])
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert "WARNING: new gap not in KNOWN_GAPS" in out
+        assert "not regressions" not in out
+
+    def test_verif_m13_mutation_exit_codes_and_harness_test_validation(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """verif-M13: Only returncode == 1 or timeout kills; 2/3/4/5 are errors; HARNESS_TESTS validated."""
+        mut = _load_script("mutation")
+        mut.validate_harness_tests(REPO_ROOT)
+
+        # Missing HARNESS_TESTS node ID raises ValueError.
+        monkeypatch.setattr(mut, "HARNESS_TESTS", ("tests/test_build_gates.py::NoSuchClass",))
+        with pytest.raises(ValueError, match="could not be collected"):
+            mut.validate_harness_tests(REPO_ROOT)
+
+        # Non-kill pytest exit codes (2, 3, 4) record status='error', not 'killed'.
+        work = tmp_path / "work"
+        (work / "neurostim").mkdir(parents=True)
+        (work / "tests").mkdir(parents=True)
+        target = work / "neurostim" / "demo.py"
+        target.write_text("x = 1 + 2\n", encoding="utf-8")
+        mutant = mut.Mutant("M1", "neurostim/demo.py", "1 + 2", "1 - 2", "test")
+
+        for err_code in (2, 3, 4):
+            monkeypatch.setattr(mut, "_pytest", lambda *_a, _c=err_code, **_k: (_c, 0.1))
+            outcome = mut.run_one(mutant, work, timeout=10.0)
+            assert outcome.status == "error"
+            assert outcome.exit_code == err_code
+
+        # Exit code 1 is a genuine kill; timeout (None) is 'timeout'.
+        monkeypatch.setattr(mut, "_pytest", lambda *_a, **_k: (1, 0.1))
+        assert mut.run_one(mutant, work, timeout=10.0).status == "killed"
+        monkeypatch.setattr(mut, "_pytest", lambda *_a, **_k: (None, 0.1))
+        assert mut.run_one(mutant, work, timeout=10.0).status == "timeout"
+
+        # gate() rejects generated mutants with status='error'.
+        bad_report = {
+            "named": [{"id": m.id, "status": "killed", "description": ""} for m in mut.NAMED],
+            "generated": [{"id": "0", "status": "error"}]
+            + [{"id": str(i), "status": "killed"} for i in range(1, 160)],
+        }
+        assert any("errored" in r for r in mut.gate(bad_report))
+
+    def test_verif_m14_drift_oracle_uses_consistent_strict_exit_boundary(self) -> None:
+        """verif-M14: drift_time_s and partial_recovery_exit_time_s agree on exact window edge."""
+        # Exactly 1.0 V after 2 pulses (0.5 V per pulse) into a 1.0 V closed window:
+        # pulse 2 lands exactly on the boundary (still inside); pulse 3 strictly exits (> 1.0 V).
+        area = 1e-3  # cm^2
+        cap = 100.0  # uF/cm^2 -> C = 1e-7 F; 50 nC per pulse -> 0.5 V per pulse
+        t_mono = drift_oracle.drift_time_s(
+            current_uA=250.0,
+            pulse_width_us=200.0,
+            frequency_hz=10.0,
+            area_cm2=area,
+            capacitance_uF_cm2=cap,
+            window_V=1.0,
+        )
+        t_partial = drift_oracle.partial_recovery_exit_time_s(
+            current_uA=250.0,
+            pulse_width_us=200.0,
+            recovered_fraction=0.0,
+            frequency_hz=10.0,
+            area_cm2=area,
+            capacitance_uF_cm2=cap,
+            leading_window_V=1.0,
+            opposite_window_V=1.0,
+        )
+        assert t_mono == pytest.approx(3.0 / 10.0)
+        assert t_mono == pytest.approx(t_partial)
+
 
