@@ -3,10 +3,50 @@
 ## 0.16.1 — 2027-01-01: pre-push audit fixes, packaging, CI and release hardening
 
 Patch release addressing packaging completeness, headless CI reliability, input scalar
-coercion, release documentation, and 27 defects (19 correctness/robustness fixes plus 8
-polish items, ledgers 207–225) found in a pre-push code audit.
+coercion, release documentation, pre-push audit defects (ledgers 207–225), adversarial
+review hardening (ledger 226), and a 3-layer physics, edge-case, and verification audit
+(ledgers 227–232).
 
 ### Computed safety numbers and verdicts that move
+
+- **Transient analysis without pre-pulse baseline (ledger 227):** `transient.analyse`
+  now requires pre-pulse samples (`time_us < pulse_start_us`) or an explicit
+  `resting_potential_V` argument rather than silently assuming `0.0 V`, rejects
+  opposite-sign onset vs peak excursions, and measures peak polarisation after the onset
+  access window. Example: an RC trace starting at `t0 = 0` with `rest = +0.3 V`,
+  `I = -100 uA`, `W = 200 us`, `A = 1e-3 cm^2`, `R = 1 kohm`, `C = 40 uF/cm^2` no longer
+  folds `+0.3 V` into `V_a` (`C_eff = 189.3`, extrapolated `CIC = 113.6 uC/cm^2`); with
+  `resting_potential_V = 0.3` it recovers `~40 uF/cm^2` and `~36 uC/cm^2`.
+- **SIROF interpulse-bias capacitance (ledger 228):** `MeasuredRange` now records
+  `cathodic_bias_V` / `anodic_bias_V` (`0.6 V` on `SIROF`), so
+  `effective_capacitance_uF_cm2` uses SIROF's measured `1.2 V` cathodic swing
+  (`+0.6 V -> -0.6 V`) instead of `0.6 V`, moving cathodic `C_eff` from `8333.3` to
+  `4166.7 uF/cm^2`. Examples: `max_charge_density_in_window_uC_cm2("SIROF",
+  anodic_first=False, resting_potential_V=0.6)` moves `10000 -> 5000 uC/cm^2` (and
+  `5000 -> 2500 uC/cm^2` unbiased at `0 V`); `DiscElectrode(50, "SIROF")` at `400 us,
+  rest = -0.58 V` moves Water window ceiling `8.181 -> 4.090 uA`;
+  `DiscElectrode(500, "SIROF")` at `500 uA, 50 us` moves `required_compliance_V`
+  `1.4301 -> 1.4316 V` and `peak_electrode_potential_V` `-0.001528 -> -0.003056 V`.
+- **In-vivo water-window and compliance interfacial capacitance (ledger 229):**
+  `water_window` and `compliance` now propagate `medium="in_vivo"` into
+  `effective_capacitance_uF_cm2` (derating derived `C_eff` by the same factor as
+  `charge.evaluate`, unless a measured `capacitance_uF_cm2` is supplied). Example:
+  `DiscElectrode(500, "Pt"), 50 uA, 200 us, rest = -0.5 V, medium="in_vivo"` moves
+  Water window ceiling `245.4 -> 26.92 uA` and compliance polarisation
+  `0.0204 -> 0.1857 V`.
+- **SS316LVM relative-to-rest window, in-vivo `with_measured_cic`, Weiss CI, and
+  `196–199 um` microelectrode boundary (ledger 230):**
+  - `SS316LVM`'s `+/-1.2 V` polarisation window now sets `relative_to_rest=True`,
+    keeping cathodic/anodic headroom symmetric (`1.20 / 1.20 V` instead of `0.90 / 1.50 V`
+    at `resting_potential_V = -0.3 V`).
+  - `with_measured_cic(..., medium="in_vivo")` skips redundant saline-to-in-vivo derating
+    under `medium="in_vivo"` (`20.0 -> 20.0 uC/cm^2` instead of `2.194 uC/cm^2`).
+  - `fit_weiss` 95 % chronaxie confidence intervals move from linear (which could produce
+    negative lower bounds) to strictly positive log-scale Wald intervals with the
+    `VACUOUS_RATIO` withholding guard.
+  - `cogan2016.is_microelectrode` and `in_regime_transition` now use exact disc areas
+    matching Butterwick's `200–300 um` diameters (`3.1416e-4` to `7.0686e-4 cm^2`),
+    eliminating the `3.8x` jump between `195 um` (`20.00 uA`) and `196 um` (`75.43 -> 20.00 uA`).
 
 - **Single-pulse over-recovery water window (`r_a > 1`, `on_time_s < 1/f`, ledger 207):**
   Single-pulse over-recovery now checks the Pulse-1 net return-phase excursion
@@ -74,13 +114,57 @@ polish items, ledgers 207–225) found in a pre-push code audit.
     filtering, near-threshold `k` formatting, and empty `current_sweep` columns.
 - **Audit reproducibility and provenance (ledger 223):**
   - Bumped audit `PAYLOAD_VERSION` from `5` to `6` (`constants_v6` digests `water_window`
-    and `chronic_threshold` provenance flags and `material.dropped`, while keeping v1–v5
-    records verifiable); checked `original.digest_matches`, non-empty/complete `results`,
-    and strict `0 != False` in `audit.reproduces`; honoured `SOURCE_DATE_EPOCH` in
-    `audit.record`; normalised `-0.0` vs `+0.0` in digests; rejected malformed JSON and
-    overflowing timestamps cleanly; updated `paper.md` branch coverage (`85.8 % -> 84.77 %`)
-    and extended `scripts/provenance_audit.py` to check water-window and chronic-threshold
+    and `chronic_threshold` provenance flags, measurement bias, `relative_to_rest`, and
+    `material.dropped`, while keeping v1–v5 records verifiable); checked
+    `original.digest_matches`, non-empty/complete `results`, and strict `0 != False` in
+    `audit.reproduces`; honoured `SOURCE_DATE_EPOCH` in `audit.record`; normalised `-0.0`
+    vs `+0.0` in digests; rejected malformed JSON and overflowing timestamps cleanly;
+    updated `paper.md` branch coverage (`85.8 % -> 85.65 %`, 812/948 points) and
+    extended `scripts/provenance_audit.py` to check water-window and chronic-threshold
     verification flags.
+- **Adversarial review hardening (ledger 226):**
+  - Hardened compliance kink rounding (`available_V - cap <= kink_offset_V`) and capped-branch
+    plateau near the kink for large finite trains; included unverified counter material in
+    compliance `capacitance_provisional`; treated `list`/`tuple` as JSON-array-equal in
+    `audit._strict_equal` and validated `audit.load` field types; preserved blank CSV
+    `compliance_V` cells via `keep_default_na=False` in `read_batch_csv`; added UTF-8 BOM,
+    COMSOL unit-labelled potential headers (`V (V)`), and raw duplicate column checks in
+    `io/fem.py`; fixed double-breach water-window summary, asymmetric return-phase warning
+    preservation, PDF active over-recovery provenance, `Material` key formatting, unsorted
+    `current_limit_sweep`, and `thermal`/`strength_duration`/`shannon`/`Interval`/
+    `TransientResult` guards.
+- **3-layer audit edge-case hardening (ledger 231):**
+  - Added `index_col=False` and `>= 4` finite `(x, y, z, V)` row validation in `io/fem.py`,
+    and upfront `current_uA` + `.npz` scalar array validation in `load_field`.
+  - Validated `Electrode.material` (`str` or `Material`) across all seven geometry classes
+    and reconstructed serialised `Material` dicts in `electrode_from_dict` for full
+    `report_to_json` round-trips on `with_measured_cic` electrodes.
+  - Formatted numeric PDF settings with `format_setting` in `io/report.py`; coerced NumPy
+    integer `dpi` for Pillow TIFF export in `viz/style.py`; closed Matplotlib figures in
+    `try/finally` in `gui/app.py` and `viz/style.py`; hardened `Interval` (`_round_outward`
+    overflow, overflow-safe `midpoint`, IEEE 1788 `0 * inf = 0`, negative `fold_range`
+    rejection, and `' to '` rendering for negative intervals); rejected underscore/non-ASCII
+    table numbers and non-ASCII `SOURCE_DATE_EPOCH`; rejected booleans in `current_sweep`
+    and `current_limit_sweep`; validated plot ranges before creating subplots; guarded
+    non-mapping rows in `assess_batch` and set `index_col=False` in `read_batch_csv`; and
+    validated `audit.load` `note`/`operator` types.
+- **Verification gates, scripts, CI, and documentation (ledger 232):**
+  - Fixed `scripts/verify_transcriptions.py` split-before-escape whitespace matching and
+    added digit boundaries (all 88 claims passing against source PDFs).
+  - Extended `scripts/ledger_check.py` to verify comma-separated multi-hash Commit cells,
+    fixed its four `mypy` errors, and added `scripts` to CI `ruff` and `mypy` checks (and
+    `CONTRIBUTING.md`).
+  - Failed `scripts/branch_floor.py` (exit 2) on empty 0-point coverage reports, updated
+    `paper.md` and CI to measured `85.65 %` (`812/948` points), and raised the CI floor
+    from `84.0 %` to `85.0 %`.
+  - Clarified `.github/workflows/mutation.yml` comments; distinguished genuine pytest kills
+    (`returncode == 1` or timeout) from exit-code `2/3/4/5` errors and validated
+    `HARNESS_TESTS` node IDs in `scripts/mutation.py`; aligned `scripts/provenance_audit.py`
+    `--strict` help and non-strict drift warnings; strengthened assertions in
+    `tests/test_prepush_audit_fixes.py`; switched `tests/test_reproducibility.py` to
+    `monkeypatch.setenv`; reconciled `tests/oracles/drift.py` to strict `>` window exit;
+    listed `pillow` in `README.md`; and updated CI `package` to build wheels from unpacked
+    sdists with `SetuptoolsDeprecationWarning` as an error.
 - **Thermal, transient, interval, strength-duration, and defensive guards (ledgers 224–225):**
   - Rejected non-finite `times_s`, `max_cells < 2`, and `NaN` steady-state distances in
     `thermal.py`, and passed post-clamp effective `a / dr` to `resolved_tau(...)`.
