@@ -1642,15 +1642,57 @@ class TestTheCounterElectrodeIsAssessed:
 
     def test_over_recovery_is_judged_on_the_larger_return_phase(self):
         """A return phase recovering 150 % carries 1.5x the leading charge through the
-        counter, so the ceiling is two thirds of the leading-phase one."""
+        counter with opposite polarity (D4): both phases are checked against their own
+        polarity and width limits, and the tighter phase binds."""
         from neurostim import StimProtocol
 
-        counter = DiscElectrode(300.0, "Pt")
-        balanced = self._counter(self._assess(counter))
-        over = self._counter(
-            self._assess(counter, StimProtocol(100.0, 200.0, 130.0, 1.0, charge_recovery_ratio=1.5))
+        # Polarity-symmetric counter (SIROF): the 1.5x return phase directly tightens the
+        # ceiling to 1 / 1.5 of the balanced one.
+        sirof_counter = DiscElectrode(300.0, "SIROF")
+        bal_sirof = self._counter(self._assess(sirof_counter))
+        over_sirof = self._counter(
+            self._assess(
+                sirof_counter,
+                StimProtocol(100.0, 200.0, 130.0, 1.0, charge_recovery_ratio=1.5),
+            )
         )
-        assert over.ceiling_uA == pytest.approx(balanced.ceiling_uA / 1.5, rel=1e-12)
+        assert over_sirof.ceiling_uA == pytest.approx(bal_sirof.ceiling_uA / 1.5, rel=1e-12)
+
+        # Polarity-asymmetric Pt counter (anodic 50 vs cathodic 100 uC/cm^2):
+        # - Cathodic-first active => anodic leading (50), cathodic return (100 / r_a):
+        #   at r_a = 1.5, leading anodic (50) still binds; at r_a = 3.0, return cathodic
+        #   (100 / 3 = 33.33) binds tightly below the balanced ceiling.
+        pt_counter = DiscElectrode(300.0, "Pt")
+        bal_pt = self._counter(self._assess(pt_counter))
+        over_pt_1p5 = self._counter(
+            self._assess(
+                pt_counter,
+                StimProtocol(100.0, 200.0, 130.0, 1.0, charge_recovery_ratio=1.5),
+            )
+        )
+        over_pt_3 = self._counter(
+            self._assess(
+                pt_counter,
+                StimProtocol(100.0, 200.0, 130.0, 1.0, charge_recovery_ratio=3.0),
+            )
+        )
+        assert over_pt_1p5.ceiling_uA == pytest.approx(bal_pt.ceiling_uA, rel=1e-12)
+        assert over_pt_3.ceiling_uA == pytest.approx(bal_pt.ceiling_uA * (2.0 / 3.0), rel=1e-12)
+
+        # - Anodic-first active => cathodic leading (100), anodic return (50 / 1.5 = 33.33):
+        #   the return phase binds at half of (balanced_anodic_first / 1.5).
+        bal_anodic = self._counter(
+            self._assess(pt_counter, StimProtocol(100.0, 200.0, 130.0, 1.0, anodic_first=True))
+        )
+        over_anodic = self._counter(
+            self._assess(
+                pt_counter,
+                StimProtocol(
+                    100.0, 200.0, 130.0, 1.0, anodic_first=True, charge_recovery_ratio=1.5
+                ),
+            )
+        )
+        assert over_anodic.ceiling_uA == pytest.approx(bal_anodic.ceiling_uA / 3.0, rel=1e-12)
 
     def test_monophasic_is_not_evaluated(self):
         from neurostim import StimProtocol

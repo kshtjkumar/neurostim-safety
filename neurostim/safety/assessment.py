@@ -136,7 +136,9 @@ def _exact_ceiling(assessment: SafetyAssessment, check: Check) -> Interval:
 def _shannon_ceiling_interval(assessment: SafetyAssessment, check: Check) -> Interval:
     """Shannon's ceiling over the whole ``k`` band he drew, 1.5-2.0."""
     return shannon_mod.max_current_interval_uA(
-        assessment.electrode.area_cm2, assessment.protocol.pulse_width_us
+        assessment.electrode.area_cm2,
+        assessment.protocol.pulse_width_us,
+        charge_scale=_phase_charge_scale(assessment.protocol),
     )
 
 
@@ -743,9 +745,14 @@ class SafetyAssessment:
         """Sentence saying the limit is inherited from the biphasic waveform; else empty."""
         if not self.monotonicity_capped:
             return ""
+        waveform_desc = (
+            "a monophasic waveform"
+            if self.protocol.waveform == "monophasic"
+            else "a waveform recovering no charge"
+        )
         return (
-            f"capped at the biphasic limit ({self.biphasic_mechanism}): a monophasic "
-            f"waveform is strictly worse and cannot earn a higher limit"
+            f"capped at the biphasic limit ({self.biphasic_mechanism}): {waveform_desc} "
+            f"is strictly worse and cannot earn a higher limit"
         )
 
     def _published_range_note(self) -> str:
@@ -975,6 +982,24 @@ def _water_window_seed_uA(
     pulse_width_s = protocol.pulse_width_us * 1e-6
     terms = [seed_density * area_cm2 / pulse_width_s]  # peak excursion of one pulse
 
+    # Single-pulse net return-phase overshoot when r_a > 1 (D1): pulse 1 swings past rest
+    # onto the opposite branch by (r_a - 1) * (Q/A) / C_opp regardless of train duration.
+    if (
+        result.return_peak_potential_V is not None
+        and not protocol.is_charge_balanced
+        and protocol.recovered_fraction > 1.0
+    ):
+        overshoot_frac = protocol.recovered_fraction - 1.0
+        opp_available_V = (
+            window.anodic_V - result.resting_potential_V
+            if not protocol.anodic_first
+            else result.resting_potential_V - window.cathodic_V
+        )
+        opp_cap = result.return_capacitance_uF_cm2 or result.capacitance_uF_cm2
+        terms.append(
+            max(opp_available_V, 0.0) * opp_cap * area_cm2 / (pulse_width_s * overshoot_frac)
+        )
+
     drift = result.drift
     if drift is not None and drift.drifts:
         dc_per_uA = abs(protocol.net_dc_current_at_uA(1.0))
@@ -1022,6 +1047,15 @@ def _water_window_search(
     sign = 1.0 if protocol.anodic_first else -1.0
 
     drift = result.drift
+    has_return_overshoot = (
+        result.return_peak_potential_V is not None
+        and not protocol.is_charge_balanced
+        and protocol.recovered_fraction > 1.0
+    )
+    overshoot_frac = (
+        protocol.recovered_fraction - 1.0 if has_return_overshoot else 0.0
+    )
+    opp_cap = result.return_capacitance_uF_cm2 or result.capacitance_uF_cm2
 
     def stays_in_window(current_uA: float) -> bool:
         density = charge_mod.charge_density_uC_cm2(
@@ -1030,6 +1064,10 @@ def _water_window_search(
         excursion = ww_mod.polarisation_V(density, result.capacitance_uF_cm2)
         if not window.contains(result.resting_potential_V + sign * excursion):
             return False
+        if has_return_overshoot:
+            ret_excursion = ww_mod.polarisation_V(density * overshoot_frac, opp_cap)
+            if not window.contains(result.resting_potential_V - sign * ret_excursion):
+                return False
         # The second clause: what one pulse does, and then what the train does. An
         # unrecovered offset ramps the interface toward the edge whatever the peak
         # excursion is, and every per-pulse limit in this package was measured on a
@@ -1057,20 +1095,42 @@ def _water_window_search(
     # of the leading edge the interface travels |edge - rest|, which can sit in a coarser
     # binade than either edge -- 1.1 V from -0.2 V to TiN's +0.9 V -- and the plateau was
     # then declared at half the check's true resolution.
-    plateau_uA = (
-        math.ulp(
-            max(
-                abs(result.resting_potential_V),
-                abs(window.cathodic_V),
-                abs(window.anodic_V),
-                abs(window.cathodic_V - result.resting_potential_V),
-                abs(window.anodic_V - result.resting_potential_V),
-            )
+    potential_ulp = math.ulp(
+        max(
+            abs(result.resting_potential_V),
+            abs(window.cathodic_V),
+            abs(window.anodic_V),
+            abs(window.cathodic_V - result.resting_potential_V),
+            abs(window.anodic_V - result.resting_potential_V),
         )
+    )
+    lead_plateau_uA = (
+        potential_ulp
         * result.capacitance_uF_cm2
         * area_cm2
         / (protocol.pulse_width_us * 1e-6)
     )
+    plateau_uA = lead_plateau_uA
+    if has_return_overshoot:
+        lead_avail = max(
+            window.anodic_V - result.resting_potential_V
+            if protocol.anodic_first
+            else result.resting_potential_V - window.cathodic_V,
+            0.0,
+        )
+        opp_avail = max(
+            window.anodic_V - result.resting_potential_V
+            if not protocol.anodic_first
+            else result.resting_potential_V - window.cathodic_V,
+            0.0,
+        )
+        if opp_avail * opp_cap / overshoot_frac <= lead_avail * result.capacitance_uF_cm2:
+            plateau_uA = (
+                potential_ulp
+                * opp_cap
+                * area_cm2
+                / (protocol.pulse_width_us * 1e-6 * overshoot_frac)
+            )
     return _WindowSearch(
         seed_uA=_water_window_seed_uA(result, protocol, area_cm2),
         passes=stays_in_window,
@@ -1121,13 +1181,79 @@ def _provisional(caveats: dict[str, bool], name: str) -> bool:
         ) from None
 
 
-def _counter_charge_scale(protocol: StimProtocol) -> float:
-    """The larger phase's charge as a multiple of the leading one, for the counter.
+def _phase_charge_scale(protocol: StimProtocol) -> float:
+    """The larger phase's charge as a multiple of the leading one.
 
-    ``r_a`` when the return phase over-recovers, else 1: the counter carries both phases,
-    and the larger density is the one its limit must hold.
+    ``r_a`` when the return phase over-recovers (``r_a > 1``), else ``1.0``. Used by all
+    phase-charge checks (charge injection, Shannon, chronic degradation, microelectrode
+    charge/phase, and counter charge injection) so an over-recovering return phase is never
+    evaluated on the smaller leading charge alone.
     """
     return max(1.0, protocol.recovered_fraction)
+
+
+def _counter_charge_scale(protocol: StimProtocol) -> float:
+    """The larger phase's charge as a multiple of the leading one, for the counter."""
+    return _phase_charge_scale(protocol)
+
+
+def _evaluate_cic_for_protocol(
+    material: Material,
+    electrode: Electrode,
+    protocol: StimProtocol,
+    policy: Policy,
+    medium: str,
+    *,
+    mirror_polarity: bool = False,
+) -> tuple[charge_mod.ChargeResult, Interval, float]:
+    """Evaluate CIC over the binding phase of ``protocol``, returning ``(result, interval, scale)``.
+
+    For ``r_a <= 1`` only the leading phase runs (matching published charge-balanced
+    biphasic measurements). For ``r_a > 1`` both the leading phase (at its polarity and
+    width) and the larger return phase (at the opposite polarity, ``return_phase_width_us``,
+    and charge ``r_a * Q``) are evaluated, and the more restrictive phase binds — so
+    over-recovery can never relax a leading-phase limit while still catching opposite-polarity
+    and return-width breaches.
+    """
+    lead_anodic = (not protocol.anodic_first) if mirror_polarity else protocol.anodic_first
+    lead_res = charge_mod.evaluate(
+        material,
+        protocol.charge_per_phase_uC,
+        electrode.area_cm2,
+        protocol.pulse_width_us,
+        policy,
+        medium,
+        lead_anodic,
+        electrode=electrode,
+    )
+    assert lead_res.max_current_interval_uA is not None
+    if protocol.recovered_fraction <= 1.0:
+        return lead_res, lead_res.max_current_interval_uA, 1.0
+
+    scale = protocol.recovered_fraction
+    ret_res = charge_mod.evaluate(
+        material,
+        protocol.charge_per_phase_uC * scale,
+        electrode.area_cm2,
+        protocol.return_phase_width_us,
+        policy,
+        medium,
+        not lead_anodic,
+        electrode=electrode,
+        charge_scale=scale,
+        leading_pulse_width_us=protocol.pulse_width_us,
+    )
+    assert ret_res.max_current_interval_uA is not None
+    combined_interval = most_restrictive(
+        [lead_res.max_current_interval_uA, ret_res.max_current_interval_uA]
+    )
+    if not ret_res.passes and lead_res.passes:
+        return ret_res, combined_interval, scale
+    if not lead_res.passes and ret_res.passes:
+        return lead_res, combined_interval, 1.0
+    if ret_res.max_current_uA <= lead_res.max_current_uA:
+        return ret_res, combined_interval, scale
+    return lead_res, combined_interval, 1.0
 
 
 def _counter_charge_ceiling_uA(
@@ -1135,14 +1261,16 @@ def _counter_charge_ceiling_uA(
     protocol: StimProtocol,
     area_cm2: float,
     limit_uC_cm2: float | None = None,
+    *,
+    scale: float | None = None,
 ) -> float:
-    """Largest leading amplitude at which the counter's larger phase stays within its CIC.
+    """Largest leading amplitude at which the counter's binding phase stays within its CIC.
 
     ``limit_uC_cm2`` defaults to the result's own limit; the interval passes each end of
     the published range through the same predicate (ledger 136).
     """
     limit = result.cic_limit_uC_cm2 if limit_uC_cm2 is None else limit_uC_cm2
-    scale = _counter_charge_scale(protocol)
+    scale = _counter_charge_scale(protocol) if scale is None else scale
     return floor_to_pass(
         limit * area_cm2 / (protocol.pulse_width_us * 1e-6 * scale),
         lambda current_uA: charge_mod.charge_density_uC_cm2(
@@ -1156,12 +1284,9 @@ def _counter_charge_ceiling_uA(
 def _counter_charge_ceiling_interval_uA(
     result: charge_mod.ChargeResult, protocol: StimProtocol, area_cm2: float
 ) -> Interval:
-    """The counter's ceiling over its material's published CIC range, each end floored.
-
-    It used to be the charge result's interval divided by the larger phase's share, an
-    unfloored closed form, while the point is floored through the scaled predicate below:
-    the point then sat up to two ulps outside its own interval (ledger 136).
-    """
+    """The counter's ceiling over its material's published CIC range, each end floored."""
+    if result.max_current_interval_uA is not None:
+        return result.max_current_interval_uA
     band = result.limit_interval_uC_cm2
     if band is None:  # pragma: no cover - charge.evaluate always sets it
         return Interval.exact(_counter_charge_ceiling_uA(result, protocol, area_cm2))
@@ -1172,21 +1297,24 @@ def _counter_charge_ceiling_interval_uA(
 
 
 def _counter_charge_check(
-    result: charge_mod.ChargeResult, waveform: str, ceiling_uA: float
+    result: charge_mod.ChargeResult,
+    waveform: str,
+    ceiling_uA: float,
+    *,
+    recovered_fraction: float | None = None,
 ) -> Check:
     """The counter electrode's own charge-injection capacity (ledger 133).
 
     The counter sees the mirrored waveform: a cathodic-first protocol is anodic-first at the
-    counter, and the stored CICs are keyed by the waveform's leading polarity, so ``result``
-    was evaluated at the opposite polarity, with the same policy, medium and derating as the
-    active electrode. Its charge is the larger of the two phases. Otherwise it is judged
-    exactly as :func:`_charge_check` judges the active electrode, including NOT_EVALUATED for
-    monophasic delivery. The counter's water window and chronic threshold are **not**
+    counter, and for over-recovery (``r_a > 1``) both the mirrored leading phase and the
+    return phase (at ``protocol.anodic_first`` and ``return_phase_width_us``) are checked,
+    with the more restrictive phase binding. Otherwise it is judged exactly as
+    :func:`_charge_check` judges the active electrode, including NOT_EVALUATED for
+    zero-recovery delivery. The counter's water window and chronic threshold are **not**
     assessed; see the compliance module docstring.
     """
-    base = _charge_check(result, waveform)
-    # The "max" in a FAIL summary is the leading amplitude the counter allows, which is the
-    # charge result's own back-solve divided by the larger phase's share.
+    base = _charge_check(result, waveform, recovered_fraction=recovered_fraction)
+    # The "max" in a FAIL summary is the leading amplitude the counter allows.
     summary = base.summary.replace(
         f"max {format_limit(result.max_current_uA)} uA", f"max {format_limit(ceiling_uA)} uA"
     )
@@ -1196,11 +1324,21 @@ def _counter_charge_check(
 def _density_ceiling_uA(
     limit_uC_cm2: float, protocol: StimProtocol, area_cm2: float, *, name: str
 ) -> float:
-    """Largest amplitude whose charge density stays at or below ``limit_uC_cm2``."""
+    """Largest leading amplitude whose larger-phase charge density stays <= ``limit_uC_cm2``."""
+    scale = _phase_charge_scale(protocol)
+    if scale == 1.0:
+        return floor_to_pass(
+            limit_uC_cm2 * area_cm2 / (protocol.pulse_width_us * 1e-6),
+            lambda current_uA: charge_mod.charge_density_uC_cm2(
+                charge_uC(current_uA, protocol.pulse_width_us), area_cm2
+            )
+            <= limit_uC_cm2,
+            name=name,
+        )
     return floor_to_pass(
-        limit_uC_cm2 * area_cm2 / (protocol.pulse_width_us * 1e-6),
+        limit_uC_cm2 * area_cm2 / (protocol.pulse_width_us * 1e-6 * scale),
         lambda current_uA: charge_mod.charge_density_uC_cm2(
-            charge_uC(current_uA, protocol.pulse_width_us), area_cm2
+            charge_uC(current_uA, protocol.pulse_width_us) * scale, area_cm2
         )
         <= limit_uC_cm2,
         name=name,
@@ -1302,9 +1440,17 @@ def _microelectrode_ceiling_uA(electrode: Electrode, protocol: StimProtocol) -> 
     if not cogan2016.is_microelectrode(electrode.area_cm2):
         return math.inf
     threshold_nC = cogan2016.MICROELECTRODE_DAMAGE_THRESHOLD_NC_PER_PHASE
+    scale = _phase_charge_scale(protocol)
+    if scale == 1.0:
+        return floor_to_pass(
+            threshold_nC * 1e-3 / (protocol.pulse_width_us * 1e-6),
+            lambda current_uA: charge_uC(current_uA, protocol.pulse_width_us) * 1e3
+            <= threshold_nC,
+            name="Microelectrode charge/phase",
+        )
     return floor_to_pass(
-        threshold_nC * 1e-3 / (protocol.pulse_width_us * 1e-6),
-        lambda current_uA: charge_uC(current_uA, protocol.pulse_width_us) * 1e3
+        threshold_nC * 1e-3 / (protocol.pulse_width_us * 1e-6 * scale),
+        lambda current_uA: charge_uC(current_uA, protocol.pulse_width_us) * scale * 1e3
         <= threshold_nC,
         name="Microelectrode charge/phase",
     )
@@ -1343,6 +1489,7 @@ def _shannon_check(
         extra.append(f"THRESHOLD: {k_note}")
     if geometry_note:
         extra.append(geometry_note)
+    cond = ""
     if protocol is not None:
         cond = shannon_mod.conditions_warning(
             protocol.pulse_width_us, protocol.frequency_hz
@@ -1380,6 +1527,8 @@ def _shannon_check(
     notes = []
     if outside_envelope:
         notes.append("outside validated envelope")
+    elif cond:
+        notes.append("far from fit conditions")
     if thin:
         notes.append("margin below 2x")
     if geometry_note:
@@ -1404,10 +1553,16 @@ def _shannon_check(
     )
 
 
-def _charge_check(result: charge_mod.ChargeResult, waveform: str) -> Check:
+def _charge_check(
+    result: charge_mod.ChargeResult,
+    waveform: str,
+    *,
+    recovered_fraction: float | None = None,
+) -> Check:
     """The material's charge-injection capacity, for the waveform it was measured on.
 
-    NOT_EVALUATED for a monophasic protocol, and that is the whole of ledger 2's first
+    NOT_EVALUATED for a monophasic protocol or a biphasic protocol with zero charge
+    recovery (``charge_recovery_ratio == 0``), and that is the whole of ledger 2's first
     half. Every charge-injection capacity in this database was measured with a
     charge-balanced biphasic waveform (Merrill et al. 2005) -- the quantity is defined as
     the charge density reachable without driving irreversible reactions *given that the
@@ -1422,20 +1577,25 @@ def _charge_check(result: charge_mod.ChargeResult, waveform: str) -> Check:
     every one Ta2O5 -- the single shipped material with no water window on record and
     therefore no drift ceiling -- and the cap closes exactly those.
     """
-    if waveform == "monophasic":
+    if waveform == "monophasic" or recovered_fraction == 0.0:
+        delivery = (
+            "monophasic delivery"
+            if waveform == "monophasic"
+            else "delivery that recovers no charge"
+        )
         return Check(
             name="Charge injection limit",
             status=Status.NOT_EVALUATED,
             summary=(
                 f"the {format_limit(result.cic_limit_uC_cm2)} uC/cm^2 limit for "
                 f"{result.material_key} was measured with a charge-balanced biphasic "
-                f"waveform; no source here validates it for monophasic delivery"
+                f"waveform; no source here validates it for {delivery}"
             ),
             detail=(
                 "Merrill et al. (2005): a charge-injection capacity is the charge density "
                 "reachable without irreversible reactions *given that the return phase "
-                "recovers it*. Monophasic delivery recovers none, so the measurement does "
-                "not describe it and the number is not applied.\n"
+                "recovers it*. Delivery that recovers none is not described by this "
+                "measurement, so the number is not applied.\n"
                 + result.describe()
             ),
         )
@@ -1506,13 +1666,24 @@ def _water_window_check(
             detail=result.describe(),
         )
     if not result.passes:
+        if (
+            result.window is not None
+            and result.window.contains(result.peak_potential_V)
+            and result.return_peak_potential_V is not None
+        ):
+            summary = (
+                f"return-phase peak {result.return_peak_potential_V:+.2f} V leaves "
+                f"the window by {abs(result.headroom_V):.2f} V"
+            )
+        else:
+            summary = (
+                f"peak {result.peak_potential_V:+.2f} V leaves the window "
+                f"by {abs(result.headroom_V):.2f} V"
+            )
         return Check(
             name="Water window",
             status=Status.FAIL,
-            summary=(
-                f"peak {result.peak_potential_V:+.2f} V leaves the window "
-                f"by {abs(result.headroom_V):.2f} V"
-            ),
+            summary=summary,
             detail=result.describe(),
         )
     drift = result.drift
@@ -1576,7 +1747,8 @@ def _envelope_check(result: envelope_mod.EnvelopeResult) -> Check:
             detail=result.describe(),
         )
     concerning = result.concerning
-    if not concerning:
+    area_outside = not result.area_in_range
+    if not concerning and not area_outside:
         return Check(
             name="Validated envelope",
             status=Status.PASS,
@@ -1586,13 +1758,27 @@ def _envelope_check(result: envelope_mod.EnvelopeResult) -> Check:
             ),
             detail=result.describe(),
         )
+    if not concerning and area_outside:
+        area_text = (
+            f"electrode area {result.area_cm2:.3g} cm^2"
+            if result.area_cm2 is not None
+            else "electrode area"
+        )
+        return Check(
+            name="Validated envelope",
+            status=Status.CAUTION,
+            summary=(
+                f"{area_text} is outside the {envelope_mod.AREA_RANGE_CM2[0]:g}-"
+                f"{envelope_mod.AREA_RANGE_CM2[1]:g} cm^2 fit range"
+            ),
+            detail=result.describe(),
+        )
     worst = max(concerning, key=lambda e: e.fold)
     extent = (
         "unbounded" if math.isinf(worst.fold) else f"{worst.fold:.1f}x"
     )
-    others = (
-        f" (+{len(concerning) - 1} more)" if len(concerning) > 1 else ""
-    )
+    extra_count = len(concerning) - 1 + (1 if area_outside else 0)
+    others = f" (+{extra_count} more)" if extra_count > 0 else ""
     return Check(
         name="Validated envelope",
         status=Status.CAUTION,
@@ -1664,7 +1850,7 @@ def _regime_check(electrode: Electrode, protocol: StimProtocol) -> Check:
     the Shannon result reported alongside is not applicable.
     """
     area = electrode.area_cm2
-    charge_nC = protocol.charge_per_phase_uC * 1e3
+    charge_nC = protocol.charge_per_phase_uC * _phase_charge_scale(protocol) * 1e3
     threshold = cogan2016.MICROELECTRODE_DAMAGE_THRESHOLD_NC_PER_PHASE
 
     if cogan2016.is_microelectrode(area):
@@ -1824,7 +2010,7 @@ def _charge_balance_check(protocol: StimProtocol, area_cm2: float) -> Check:
     one rather than by its spelling.
     """
     dc_density_A_per_cm2 = protocol.net_dc_current_uA * 1e-6 / area_cm2
-    if protocol.return_charge_uC == 0.0:
+    if protocol.recovered_fraction == 0.0:
         recovers_nothing = (
             "monophasic waveform"
             if protocol.waveform == "monophasic"
@@ -1847,7 +2033,7 @@ def _charge_balance_check(protocol: StimProtocol, area_cm2: float) -> Check:
             ),
         )
     if not protocol.is_charge_balanced:
-        recovered = protocol.return_charge_uC / protocol.charge_per_phase_uC
+        recovered = protocol.recovered_fraction
         return Check(
             name="Charge balance",
             status=Status.CAUTION,
@@ -1960,6 +2146,14 @@ def _compliance_check(result: compliance_mod.ComplianceResult) -> Check:
     # nearest printed a compliance of 14.5171 V as "14.52 V" (ledger 168).
     assert result.available_V is not None  # evaluated, so a compliance was given
     available_text = format_limit(result.available_V, sig=3)
+    if math.isfinite(result.required_V) and float(available_text) < result.required_V:
+        for sig in range(4, 18):
+            candidate = format_limit(result.available_V, sig=sig)
+            if float(candidate) >= result.required_V:
+                available_text = candidate
+                break
+        else:
+            available_text = repr(result.available_V)
     required_text = format_against(result.required_V, available_text, exceeds=False)
     return Check(
         name="Compliance voltage",
@@ -2080,8 +2274,10 @@ class SafetyCalculator:
 
     @property
     def shannon_metric(self) -> float:
-        """The Shannon k value for this protocol."""
-        return shannon_mod.shannon_k(self.charge_uC, self.e.area_cm2)
+        """The Shannon k value for this protocol (over the larger phase when ``r_a > 1``)."""
+        return shannon_mod.shannon_k(
+            self.charge_uC * _phase_charge_scale(self.p), self.e.area_cm2
+        )
 
     @property
     def max_charge_uC(self) -> float:
@@ -2092,7 +2288,10 @@ class SafetyCalculator:
     def max_current_shannon_uA(self) -> float:
         """Shannon-permitted leading-phase current."""
         return shannon_mod.shannon_max_current_uA(
-            self.e.area_cm2, self.p.pulse_width_us, self.k
+            self.e.area_cm2,
+            self.p.pulse_width_us,
+            self.k,
+            charge_scale=_phase_charge_scale(self.p),
         )
 
     @property
@@ -2104,38 +2303,47 @@ class SafetyCalculator:
         every in-vivo batch row carried the saline figure -- 981.7477042468105 uA for a
         500 um Pt disc beside a check ceiling of 107.71 (ledgers 114, 157).
         """
-        return charge_mod.evaluate(
+        result, _, _ = _evaluate_cic_for_protocol(
             self.material,
-            self.charge_uC,
-            self.e.area_cm2,
-            self.p.pulse_width_us,
+            self.e,
+            self.p,
             self.policy,
             self.medium,
-            self.p.anodic_first,
-        ).max_current_uA
+            mirror_polarity=False,
+        )
+        return result.max_current_uA
 
     # --- full assessment ------------------------------------------------------
 
     def assess(self) -> SafetyAssessment:
         """Run every check and return the aggregate assessment."""
-        shannon_result = shannon_mod.evaluate(
-            self.charge_uC, self.e.area_cm2, self.p.pulse_width_us, self.k
+        phase_scale = _phase_charge_scale(self.p)
+        max_phase_charge_uC = self.charge_uC * phase_scale
+        max_phase_density = charge_mod.charge_density_uC_cm2(
+            max_phase_charge_uC, self.e.area_cm2
         )
-        charge_result = charge_mod.evaluate(
-            self.material,
-            self.charge_uC,
+        shannon_result = shannon_mod.evaluate(
+            max_phase_charge_uC,
             self.e.area_cm2,
             self.p.pulse_width_us,
+            self.k,
+            charge_scale=phase_scale,
+        )
+        charge_result, charge_interval, _ = _evaluate_cic_for_protocol(
+            self.material,
+            self.e,
+            self.p,
             self.policy,
             self.medium,
-            self.p.anodic_first,
-            electrode=self.e,
+            mirror_polarity=False,
         )
+        if phase_scale > 1.0:
+            charge_result = replace(charge_result, max_current_interval_uA=charge_interval)
         envelope_result = envelope_mod.evaluate(self.p, self.e.area_cm2)
         n_pulses = (
             jd_mod.butterwick2007.PULSE_COUNT_SATURATION
             if math.isinf(self.p.n_pulses)
-            else max(1, int(self.p.n_pulses))
+            else max(1, math.ceil(self.p.n_pulses))
         )
         jd_result = jd_mod.evaluate(
             self.p.current_uA,
@@ -2149,7 +2357,7 @@ class SafetyCalculator:
         )
         ww_result = ww_mod.evaluate(
             self.material,
-            charge_result.charge_density_uC_cm2,
+            self.charge_density,
             anodic_first=self.p.anodic_first,
             resting_potential_V=self.resting_potential_V,
             capacitance_uF_cm2=self.capacitance_uF_cm2,
@@ -2165,6 +2373,11 @@ class SafetyCalculator:
             train_duration_s=self.p.train_duration_s,
             recovered_charge_uC=self.p.charge_per_phase_uC * self.p.recovered_fraction,
             train_duty_cycle=self.p.train_duty_cycle,
+            return_overshoot_fraction=(
+                0.0
+                if self.p.is_charge_balanced
+                else max(0.0, self.p.recovered_fraction - 1.0)
+            ),
         )
         compliance_result = compliance_mod.evaluate(
             self.e,
@@ -2183,19 +2396,30 @@ class SafetyCalculator:
 
         counter_result = None
         counter_ceiling_uA = math.inf
+        counter_interval = None
         if self.counter_electrode is not None:
-            counter_result = charge_mod.evaluate(
-                get_material(self.counter_electrode.material),
-                self.charge_uC * _counter_charge_scale(self.p),
-                self.counter_electrode.area_cm2,
-                self.p.pulse_width_us,
+            counter_mat = (
+                self.counter_electrode.material
+                if isinstance(self.counter_electrode.material, Material)
+                else get_material(self.counter_electrode.material)
+            )
+            counter_result, counter_interval, counter_scale = _evaluate_cic_for_protocol(
+                counter_mat,
+                self.counter_electrode,
+                self.p,
                 self.policy,
                 self.medium,
-                not self.p.anodic_first,
-                electrode=self.counter_electrode,
+                mirror_polarity=True,
             )
+            if phase_scale > 1.0:
+                counter_result = replace(
+                    counter_result, max_current_interval_uA=counter_interval
+                )
             counter_ceiling_uA = _counter_charge_ceiling_uA(
-                counter_result, self.p, self.counter_electrode.area_cm2
+                counter_result,
+                self.p,
+                self.counter_electrode.area_cm2,
+                scale=counter_scale,
             )
 
         # The drift binds when it lowers the ceiling below the peak clause's own (ledger 118).
@@ -2218,21 +2442,30 @@ class SafetyCalculator:
                 envelope_result,
                 geometry_note=shannon_mod.geometry_caveat(self.e),
             ),
-            _charge_check(charge_result, self.p.waveform),
+            _charge_check(
+                charge_result, self.p.waveform, recovered_fraction=self.p.recovered_fraction
+            ),
             _water_window_check(
                 ww_result, self.material.dropped, drift_binds=drift_binds
             ),
             _envelope_check(envelope_result),
             _current_density_check(jd_result),
             _regime_check(self.e, self.p),
-            _chronic_check(self.material, charge_result.charge_density_uC_cm2),
+            _chronic_check(self.material, max_phase_density),
             _charge_balance_check(self.p, self.e.area_cm2),
             _compliance_check(compliance_result),
         ) + (
             # Emitted only with a counter: without one, the Compliance check already says a
             # single-interface budget is assumed, and a NOT_EVALUATED here would mark every
             # monopolar assessment incomplete for a limit it cannot have (ledger 133).
-            (_counter_charge_check(counter_result, self.p.waveform, counter_ceiling_uA),)
+            (
+                _counter_charge_check(
+                    counter_result,
+                    self.p.waveform,
+                    counter_ceiling_uA,
+                    recovered_fraction=self.p.recovered_fraction,
+                ),
+            )
             if counter_result is not None
             else ()
         )
@@ -2377,10 +2610,12 @@ class SafetyCalculator:
 
         Recurses exactly once: the twin is biphasic, so its own call returns immediately.
         """
-        if self.p.waveform != "monophasic":
+        if self.p.recovered_fraction != 0.0:
             return math.inf, None, False
         try:
-            counterpart = replace(self.p, waveform="biphasic")
+            counterpart = replace(
+                self.p, waveform="biphasic", charge_recovery_ratio=1.0
+            )
         except ValueError:
             return math.inf, None, False
         twin = copy.copy(self)

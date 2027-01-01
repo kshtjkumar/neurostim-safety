@@ -171,19 +171,39 @@ class Electrode(ABC):
         )
 
 
+def _is_bool_scalar(value: object) -> bool:
+    return isinstance(value, bool) or (
+        type(value).__module__ == "numpy" and type(value).__name__ in ("bool", "bool_")
+    )
+
+
+def _coerce_bool(name: str, value: object) -> bool:
+    """Coerce a boolean scalar (builtin ``bool`` or ``numpy.bool_``) to builtin ``bool``.
+
+    Rejects strings (e.g. ``"False"``), floats (including ``NaN``), and integers so
+    non-boolean values never silently invert polarity via ``bool(...)``.
+    """
+    if _is_bool_scalar(value):
+        return bool(value)
+    raise TypeError(f"{name} must be a bool, got {type(value).__name__} ({value!r})")
+
+
 def _coerce_float(name: str, value: object) -> float:
     """Coerce a real numeric scalar (including NumPy scalars) to builtin ``float``.
 
     Rejects booleans (``bool`` and ``numpy.bool_``) and non-real values so NumPy scalars
     never leak into dataclass fields, JSON serialisation or ``Decimal`` formatting
-    (ledger 198).
+    (ledger 198). Converts ``OverflowError`` from huge integers to ``ValueError`` and
+    normalises ``-0.0`` to ``0.0`` so signed-zero inputs yield identical audit digests.
     """
-    if isinstance(value, bool) or (
-        type(value).__module__ == "numpy" and type(value).__name__ in ("bool", "bool_")
-    ):
+    if _is_bool_scalar(value):
         raise TypeError(f"{name} must be a real number, not bool ({value!r})")
     if isinstance(value, numbers.Real):
-        return float(value)
+        try:
+            result = float(value)
+        except OverflowError as exc:
+            raise ValueError(f"{name} overflows float: {value!r}") from exc
+        return 0.0 if result == 0.0 else result
     raise TypeError(
         f"{name} must be a real number, got {type(value).__name__} ({value!r})"
     )

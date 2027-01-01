@@ -103,12 +103,26 @@ def cic_max_current_uA(
     )
 
 
-def _max_current_uA(limit_uC_cm2: float, area_cm2: float, pulse_width_us: float) -> float:
-    """Largest amplitude whose charge density stays at or below ``limit_uC_cm2``."""
+def _max_current_uA(
+    limit_uC_cm2: float,
+    area_cm2: float,
+    pulse_width_us: float,
+    charge_scale: float = 1.0,
+) -> float:
+    """Largest leading amplitude whose phase charge density stays at or below ``limit_uC_cm2``."""
+    if charge_scale == 1.0:
+        return floor_to_pass(
+            (limit_uC_cm2 * area_cm2) / (pulse_width_us * 1e-6),
+            lambda current_uA: charge_density_uC_cm2(
+                charge_uC(current_uA, pulse_width_us), area_cm2
+            )
+            <= limit_uC_cm2,
+            name="Charge injection limit",
+        )
     return floor_to_pass(
-        (limit_uC_cm2 * area_cm2) / (pulse_width_us * 1e-6),
+        (limit_uC_cm2 * area_cm2) / (pulse_width_us * 1e-6 * charge_scale),
         lambda current_uA: charge_density_uC_cm2(
-            charge_uC(current_uA, pulse_width_us), area_cm2
+            charge_uC(current_uA, pulse_width_us) * charge_scale, area_cm2
         )
         <= limit_uC_cm2,
         name="Charge injection limit",
@@ -249,6 +263,9 @@ def evaluate(
     medium: str = "saline",
     anodic_first: bool | None = None,
     electrode: Electrode | None = None,
+    *,
+    charge_scale: float = 1.0,
+    leading_pulse_width_us: float | None = None,
 ) -> ChargeResult:
     """Evaluate the charge-injection limit and flag condition mismatches.
 
@@ -261,10 +278,23 @@ def evaluate(
 
     ``electrode`` sets the primary-distribution note in :meth:`ChargeResult.describe`;
     it moves no number. ``None`` keeps the disc's (ledger 125).
+
+    ``charge_scale`` and ``leading_pulse_width_us`` convert the phase charge limit back
+    to a *leading-phase* current ceiling when an over-recovering return phase
+    (``r_a > 1``) carries ``charge_scale * Q`` over its own width ``pulse_width_us``.
     """
     if medium not in ("saline", "in_vivo"):
         raise ValueError(
             f"medium must be 'saline' or 'in_vivo', got {medium!r}"
+        )
+    if not math.isfinite(charge_scale) or charge_scale <= 0.0:
+        raise ValueError(f"charge_scale must be finite and > 0, got {charge_scale!r}")
+    pw_for_current = (
+        pulse_width_us if leading_pulse_width_us is None else leading_pulse_width_us
+    )
+    if not math.isfinite(pw_for_current) or pw_for_current <= 0.0:
+        raise ValueError(
+            f"leading_pulse_width_us must be finite and > 0, got {pw_for_current!r}"
         )
     mat = material if isinstance(material, Material) else get_material(material)
     density = charge_density_uC_cm2(charge_per_phase_uC, area_cm2)
@@ -336,8 +366,8 @@ def evaluate(
     # by the same operations as the point's, so they bracket it, and the boundary is
     # monotone in the limit.
     current_interval = Interval(
-        _max_current_uA(limit_interval.low, area_cm2, pulse_width_us),
-        _max_current_uA(limit_interval.high, area_cm2, pulse_width_us),
+        _max_current_uA(limit_interval.low, area_cm2, pw_for_current, charge_scale),
+        _max_current_uA(limit_interval.high, area_cm2, pw_for_current, charge_scale),
     )
 
     return ChargeResult(
@@ -353,7 +383,7 @@ def evaluate(
         # Floored against this result's own forward comparison -- `density <= limit`,
         # with the same `limit` the derating and policy above produced, not the material's
         # raw value. See _limits.floor_to_pass and ledger 9.
-        max_current_uA=_max_current_uA(limit, area_cm2, pulse_width_us),
+        max_current_uA=_max_current_uA(limit, area_cm2, pw_for_current, charge_scale),
         policy=policy,
         polarity=(
             "unspecified"

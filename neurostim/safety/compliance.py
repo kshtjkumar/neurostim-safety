@@ -212,7 +212,7 @@ def required_voltage_V(
         counter_density = charge_density_uC_cm2(charge, counter_area_cm2)
         required += polarisation_V(counter_density, counter_capacitance_uF_cm2)
     if offset_factor:
-        required += _offsets_V(
+        offset = _offsets_V(
             current_uA,
             pulse_width_us=pulse_width_us,
             offset_factor=offset_factor,
@@ -222,6 +222,12 @@ def required_voltage_V(
             counter_area_cm2=counter_area_cm2,
             counter_capacitance_uF_cm2=counter_capacitance_uF_cm2,
         )
+        total = required + offset
+        if current_uA > 0.0 and offset > 0.0 and math.isfinite(offset) and total == offset:
+            # Guard float absorption: positive ohmic/polarisation load on top of a capped
+            # DC offset strictly exceeds the offset in exact arithmetic.
+            total = math.nextafter(offset, math.inf)
+        required = total
     return required
 
 
@@ -305,7 +311,7 @@ def return_required_voltage_V(
     # Outside the overshoot's branch: at a subnormal amplitude the overshoot underflows to
     # zero while an infinite offset does not, and skipping it there broke monotonicity.
     if offset_factor:
-        required += _offsets_V(
+        offset = _offsets_V(
             current_uA,
             pulse_width_us=pulse_width_us,
             offset_factor=offset_factor,
@@ -315,6 +321,12 @@ def return_required_voltage_V(
             counter_area_cm2=counter_area_cm2,
             counter_capacitance_uF_cm2=counter_capacitance_uF_cm2,
         )
+        total = required + offset
+        if current_uA > 0.0 and offset > 0.0 and math.isfinite(offset) and total == offset:
+            # Guard float absorption: positive ohmic/polarisation load on top of a capped
+            # DC offset strictly exceeds the offset in exact arithmetic.
+            total = math.nextafter(offset, math.inf)
+        required = total
     return required
 
 
@@ -459,19 +471,25 @@ class ComplianceResult:
         counter, uncapped), and that is inverted piece by piece. ``floor_to_pass`` then
         settles the seed onto the float boundary of the forward comparison, as before.
         """
-        if not self.offset_factor:
-            return self.current_uA * (available_V / self.required_V)
-        seeds = [self._phase_seed_uA(available_V, returning=False)]
-        if self.has_return_phase:
-            seeds.append(self._phase_seed_uA(available_V, returning=True))
-        return min(seeds)
+        return self._seed_and_plateau_uA(available_V)[0]
 
-    def _phase_seed_uA(self, available_V: float, *, returning: bool) -> float:
+    def _seed_and_plateau_uA(self, available_V: float) -> tuple[float, float]:
+        """Seed amplitude and float-resolution plateau for the binding phase."""
+        if not self.offset_factor:
+            return self.current_uA * (available_V / self.required_V), 0.0
+        candidates = [self._phase_seed_and_plateau_uA(available_V, returning=False)]
+        if self.has_return_phase:
+            candidates.append(self._phase_seed_and_plateau_uA(available_V, returning=True))
+        return min(candidates, key=lambda pair: (pair[0], -pair[1]))
+
+    def _phase_seed_and_plateau_uA(
+        self, available_V: float, *, returning: bool
+    ) -> tuple[float, float]:
         terms = self._returning_terms if returning else self._leading_terms
         phase = return_required_voltage_V if returning else required_voltage_V
         with_offset = terms(offset=True)
         if not with_offset["offset_factor"]:
-            return available_V / phase(1.0, **terms(offset=False))
+            return available_V / phase(1.0, **terms(offset=False)), 0.0
         common = {
             "pulse_width_us": self.pulse_width_us,
             "offset_factor": with_offset["offset_factor"],
@@ -495,13 +513,19 @@ class ComplianceResult:
         linear = phase(1.0, **terms(offset=False)) + counter_slope
         cap = self.offset_cap_V
         if math.isinf(linear):
-            return 0.0
+            return 0.0, 0.0
         if math.isinf(active_slope):
             # The active offset is at its cap for every positive amplitude.
-            return 0.0 if available_V <= cap else (available_V - cap) / linear
+            if available_V <= cap:
+                return 0.0, 0.0
+            return (available_V - cap) / linear, math.ulp(max(available_V, cap)) / linear
         if math.isinf(cap) or available_V <= (linear * cap / active_slope) + cap:
-            return available_V / (linear + active_slope)
-        return (available_V - cap) / linear
+            slope = linear + active_slope
+            plateau = math.ulp(available_V) / slope if math.isfinite(cap) else 0.0
+            return available_V / slope, plateau
+        # Above the offset cap, `required` adds `linear * I` to the constant `cap`: one ulp
+        # of the sum is an additive float plateau of width `ulp(max(available_V, cap)) / linear`.
+        return (available_V - cap) / linear, math.ulp(max(available_V, cap)) / linear
 
     @property
     def evaluated(self) -> bool:
@@ -545,10 +569,12 @@ class ComplianceResult:
         if self.available_V is None or self.required_V <= 0:
             return math.inf
         available_V = self.available_V
+        seed_uA, plateau_uA = self._seed_and_plateau_uA(available_V)
         return floor_to_pass(
-            self._seed_uA(available_V),
+            seed_uA,
             lambda current_uA: self.required_V_at(current_uA) <= available_V,
             name="Compliance voltage",
+            plateau=plateau_uA,
         )
 
     def describe(self) -> str:
@@ -612,10 +638,21 @@ class ComplianceResult:
                 f"{self.return_phase_width_us:g} us)"
             )
         # The available voltage floored, and the requirement printed on its side of it
-        # (ledger 168); ":.3f" rounded the capacity up.
-        available_text = (
-            None if self.available_V is None else format_floor_places(self.available_V, 3)
-        )
+        # (ledger 168); ":.3f" rounded the capacity up. When the check passes and a 3-place
+        # floor drops strictly below required_V (e.g. 1.1988 floored to 1.198 beside a
+        # passing 1.1985), widen available_text's precision while keeping it floored.
+        if self.available_V is None:
+            available_text = None
+        else:
+            available_text = format_floor_places(self.available_V, 3)
+            if self.passes and math.isfinite(self.required_V):
+                for places in range(3, 18):
+                    candidate = format_floor_places(self.available_V, places)
+                    if float(candidate) >= self.required_V:
+                        available_text = candidate
+                        break
+                else:
+                    available_text = repr(self.available_V)
         if not math.isfinite(self.required_V):
             lines.append(f"  required      {self.unbounded_reason}")
         elif available_text is None:
@@ -759,7 +796,11 @@ def evaluate(
         counter_area = counter_electrode.area_cm2
         # The counter carries the opposite phase, so it sees the other polarity -- in the
         # leading phase the opposite of the protocol's, in the return phase the same.
-        counter_mat = get_material(counter_electrode.material)
+        counter_mat = (
+            counter_electrode.material
+            if isinstance(counter_electrode.material, Material)
+            else get_material(counter_electrode.material)
+        )
         counter_capacitance = effective_capacitance_uF_cm2(
             counter_mat, anodic_first=not protocol.anodic_first
         )
@@ -987,12 +1028,16 @@ def _reach_um(electrode: Electrode) -> float:
     dimension alone (ledger 139). A rectangle reaches half its diagonal. A band, and a
     microwire's exposed shaft with its tip cap, reach their rim, ``sqrt(r^2 + (L/2)^2)``
     from the middle of the axial extent ``L`` (the exposed length plus the cap: ``r`` for
-    a hemispherical tip, the cone height for a conical one). Discs, rings, spheres and
-    hemispheres reach their outer radius. A separation is a centre distance with no
-    orientation, so only an enclosing sphere guarantees two separate bodies. The price is
-    that two coaxial 3389 bands are refused below 1965 um rather than 1500 um; the 2 mm
-    clinical spacing is still accepted.
+    a hemispherical tip, the cone height for a conical one). Exact geometries (discs,
+    spheres and hemispheres) reach their physical outer radius directly rather than an
+    equal-area disc substitute (for a flush hemisphere the equal-area disc is ``sqrt(2) r``,
+    larger than the hemisphere itself, while its access resistance is already exact).
+    A separation is a centre distance with no orientation, so only an enclosing sphere
+    guarantees two separate bodies. The price is that two coaxial 3389 bands are refused
+    below 1965 um rather than 1500 um; the 2 mm clinical spacing is still accepted.
     """
+    if electrode.access_resistance_is_exact:
+        return _enclosing_radius_um(electrode)
     substitute = (
         electrode.equivalent_sphere_radius_um
         if electrode.environment == "full_space"

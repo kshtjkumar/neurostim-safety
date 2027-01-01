@@ -52,7 +52,7 @@ Limiting current: 20.00 uA (Microelectrode charge/phase)
 [NOT_EVALUATED] Shannon criterion: not applicable: 0.000283 cm^2 is below the macro/micro boundary (k would read -0.04)
 [      CAUTION] Charge injection limit: 56.59 uC/cm^2 of 100.0 uC/cm^2 (57 % used)
 [         PASS] Water window: peak -0.23 V, 0.37 V headroom
-[      CAUTION] Validated envelope: frequency 2.6x outside the fit conditions in a direction that reduces margin
+[      CAUTION] Validated envelope: frequency 2.6x outside the fit conditions in a direction that reduces margin (+1 more)
 [         FAIL] Current density: 0.2829 A/cm^2 is at or above the 0.2751 A/cm^2 electroporation threshold
 [         FAIL] Microelectrode charge/phase: 16 nC/phase exceeds the 4 nC/phase microelectrode damage threshold
 [         FAIL] Chronic degradation: 56.59 uC/cm^2 exceeds the 50 uC/cm^2 platinum dissolution threshold
@@ -217,8 +217,9 @@ assessment.limiting_current_interval_uA     # Interval(7.85398, 19.63495)
 assessment.charge.limit_interval_uC_cm2     # Interval(100.0, 150.0)
 ```
 
-The interval is over the same candidate set as the point estimate, so it always contains
-it. When the check that binds has no published range of its own — Cogan's 4 nC/phase
+The interval is over the same candidate set as the point estimate, so it contains it
+whenever `k` lies in the published 1.5–2.0 band (and no monophasic monotonicity cap
+binds). When the check that binds has no published range of its own — Cogan's 4 nC/phase
 microelectrode threshold is a single number — the interval collapses onto the point
 estimate and says so, rather than reporting a spread the literature does not supply.
 

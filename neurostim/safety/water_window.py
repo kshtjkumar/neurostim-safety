@@ -46,7 +46,9 @@ injects charges the same capacitor a little more with every pulse, and :class:`D
 asks when that offset, together with the part of each pulse that rides on top of it
 (ledger 105), reaches the window edge. Reaching it before the train ends is a FAIL, and
 afterwards a CAUTION, so an unbalanced waveform never gets a bare PASS. The capacitor has
-no leakage, so the time is a lower bound. A continuous train with any unrecovered charge
+no leakage, so the drift time is a lower bound to within the discrete one-pulse period
+``1/f`` for multi-pulse trains; single-pulse return-phase over-recovery (``r_a > 1``) is
+checked directly against the opposite window edge. A continuous train with any unrecovered charge
 therefore permits no current at all, which is a bound from the model, not a sourced
 threshold (ledger 118). Inside ``SafetyCalculator.assess`` the clause runs only when
 Charge balance calls the waveform unbalanced, so the two checks read one test.
@@ -381,6 +383,12 @@ class WaterWindowResult:
     safe". Drift is not amplitude-independent: halve the amplitude and the time to the
     edge doubles. It belongs on the check that can express a ceiling.
     """
+    return_excursion_V: float = 0.0
+    """Single-pulse net return-phase excursion past rest when ``r_a > 1``; 0.0 otherwise."""
+    return_peak_potential_V: float | None = None
+    """Single-pulse opposite-polarity peak potential when ``r_a > 1``; ``None`` otherwise."""
+    return_capacitance_uF_cm2: float = 0.0
+    """Opposite-polarity interfacial capacitance for single-pulse over-recovery; 0.0 if unused."""
 
     @property
     def evaluated(self) -> bool:
@@ -396,7 +404,11 @@ class WaterWindowResult:
         """
         if self.window is None:
             return True
-        return self.window.contains(self.peak_potential_V)
+        if not self.window.contains(self.peak_potential_V):
+            return False
+        return self.return_peak_potential_V is None or self.window.contains(
+            self.return_peak_potential_V
+        )
 
     @property
     def headroom_V(self) -> float:
@@ -404,8 +416,16 @@ class WaterWindowResult:
         if self.window is None:
             return math.inf
         if self.polarity == "anodic":
-            return self.window.anodic_V - self.peak_potential_V
-        return self.peak_potential_V - self.window.cathodic_V
+            leading = self.window.anodic_V - self.peak_potential_V
+        else:
+            leading = self.peak_potential_V - self.window.cathodic_V
+        if self.return_peak_potential_V is None:
+            return leading
+        if self.polarity == "anodic":
+            returning = self.return_peak_potential_V - self.window.cathodic_V
+        else:
+            returning = self.window.anodic_V - self.return_peak_potential_V
+        return min(leading, returning)
 
     def describe(self) -> str:
         """Multi-line summary."""
@@ -433,6 +453,15 @@ class WaterWindowResult:
             f"  rest -> peak  {self.resting_potential_V:+.3f} V -> "
             f"{self.peak_potential_V:+.3f} V "
             f"(excursion {self.excursion_V:.3f} V)",
+        ]
+        if self.return_peak_potential_V is not None:
+            lines.append(
+                f"  return peak   {self.resting_potential_V:+.3f} V -> "
+                f"{self.return_peak_potential_V:+.3f} V "
+                f"(net overshoot {self.return_excursion_V:.3f} V, "
+                f"C_dl = {self.return_capacitance_uF_cm2:g} uF/cm^2)"
+            )
+        lines += [
             f"  {'peak headroom' if drift is not None and drift.drifts else 'headroom':<13}"
             f" {self.headroom_V:+.3f} V",
             f"  interface     {self.interface_model}, "
@@ -461,6 +490,7 @@ def evaluate(
     train_duration_s: float | None = None,
     recovered_charge_uC: float | None = None,
     train_duty_cycle: float = 1.0,
+    return_overshoot_fraction: float | None = None,
 ) -> WaterWindowResult:
     """Check whether the leading phase drives the electrode out of the water window.
 
@@ -534,6 +564,7 @@ def evaluate(
 
     drift = None
     balanced = False
+    overshoot_frac = 0.0
     if given:
         assert area_cm2 is not None and recovered_charge_uC is not None  # checked above
         leading_uC = charge_density_uC_cm2 * area_cm2
@@ -543,6 +574,27 @@ def evaluate(
         if balanced:
             # What assess() passes for a balanced waveform: a drift clause with no DC.
             net_dc_current_uA = 0.0
+        elif return_overshoot_fraction is not None:
+            overshoot_frac = max(0.0, return_overshoot_fraction)
+        elif leading_uC > 0.0 and recovered_charge_uC > leading_uC:
+            overshoot_frac = recovered_charge_uC / leading_uC - 1.0
+    elif return_overshoot_fraction is not None and return_overshoot_fraction > 0.0:
+        overshoot_frac = return_overshoot_fraction
+
+    return_excursion = 0.0
+    return_peak: float | None = None
+    return_capacitance = 0.0
+    if overshoot_frac > 0.0:
+        return_capacitance = (
+            capacitance_uF_cm2
+            if measured
+            else effective_capacitance_uF_cm2(mat, anodic_first=not anodic_first)
+        )
+        return_excursion = polarisation_V(
+            charge_density_uC_cm2 * overshoot_frac, return_capacitance
+        )
+        return_peak = resting_potential_V - sign * return_excursion
+
     if (
         mat.water_window is not None
         and net_dc_current_uA is not None
@@ -583,6 +635,9 @@ def evaluate(
         capacitance_uF_cm2=capacitance_uF_cm2,
         interface_model=interface_model,
         drift=drift,
+        return_excursion_V=return_excursion,
+        return_peak_potential_V=return_peak,
+        return_capacitance_uF_cm2=return_capacitance,
     )
 
 

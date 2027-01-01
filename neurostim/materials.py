@@ -1,7 +1,9 @@
 """Literature-backed electrode material database.
 
-Every number here was read out of the primary source text listed in
-:mod:`neurostim.references` and carries its measurement conditions. This matters more
+Every number here was read out of the cited source text listed in
+:mod:`neurostim.references` (with secondary-source citations explicitly labelled
+``cited via`` in their notes where the underlying primary report is not in the
+maintainers' library) and carries its measurement conditions. This matters more
 than it might appear: a charge-injection limit is **not** a material constant. It
 depends on pulse width, waveform polarity, interpulse bias, electrolyte, and whether
 the area used to normalise it was geometric or real (roughness-corrected) surface area.
@@ -18,6 +20,7 @@ import math
 from dataclasses import dataclass, replace
 from typing import Literal
 
+from .geometry.base import _coerce_float
 from .references import cite
 
 BODY_TEMPERATURE_C = 37.0
@@ -98,6 +101,35 @@ class MeasuredRange:
     note: str = ""
 
     def __post_init__(self) -> None:
+        # Coerce numeric scalars (including np.float32) to builtin float and reject bools
+        # so float32 precision never leaks into limit back-solves (ledger 198).
+        object.__setattr__(self, "low", _coerce_float("low", self.low))
+        object.__setattr__(self, "high", _coerce_float("high", self.high))
+        if self.pulse_width_us is not None:
+            pw = _coerce_float("pulse_width_us", self.pulse_width_us)
+            if not math.isfinite(pw) or pw <= 0.0:
+                raise ValueError(f"pulse_width_us must be finite and > 0, got {pw!r}")
+            object.__setattr__(self, "pulse_width_us", pw)
+        if self.temperature_C is not None:
+            temp = _coerce_float("temperature_C", self.temperature_C)
+            if not math.isfinite(temp):
+                raise ValueError(f"temperature_C must be finite, got {temp!r}")
+            object.__setattr__(self, "temperature_C", temp)
+        if self.measured_area_cm2 is not None:
+            area = _coerce_float("measured_area_cm2", self.measured_area_cm2)
+            if not math.isfinite(area) or area <= 0.0:
+                raise ValueError(f"measured_area_cm2 must be finite and > 0, got {area!r}")
+            object.__setattr__(self, "measured_area_cm2", area)
+        for attr in ("anodic_first_range", "cathodic_first_range"):
+            sub = getattr(self, attr)
+            if sub is not None:
+                if not isinstance(sub, tuple) or len(sub) != 2:
+                    raise ValueError(f"{attr} must be a (low, high) 2-tuple, got {sub!r}")
+                object.__setattr__(
+                    self,
+                    attr,
+                    (_coerce_float(f"{attr}[0]", sub[0]), _coerce_float(f"{attr}[1]", sub[1])),
+                )
         # Each bound must be a positive finite number (ledger 24). ``high < low`` alone is
         # False for NaN, so a NaN bound constructed and every policy that read it returned
         # nan; inf and non-positive bounds passed too.
@@ -250,10 +282,19 @@ class WaterWindow:
     """
 
     def __post_init__(self) -> None:
-        if self.cathodic_V >= self.anodic_V:
+        cathodic = _coerce_float("cathodic_V", self.cathodic_V)
+        anodic = _coerce_float("anodic_V", self.anodic_V)
+        object.__setattr__(self, "cathodic_V", cathodic)
+        object.__setattr__(self, "anodic_V", anodic)
+        if not (math.isfinite(cathodic) and math.isfinite(anodic)):
             raise ValueError(
-                f"WaterWindow cathodic limit ({self.cathodic_V} V) must be below the "
-                f"anodic limit ({self.anodic_V} V) for reference {self.reference!r}"
+                f"WaterWindow limits must be finite, got [{cathodic!r}, {anodic!r}] "
+                f"for reference {self.reference!r}"
+            )
+        if cathodic >= anodic:
+            raise ValueError(
+                f"WaterWindow cathodic limit ({cathodic} V) must be below the "
+                f"anodic limit ({anodic} V) for reference {self.reference!r}"
             )
         cite(self.reference)
 
@@ -311,6 +352,12 @@ class ChronicThreshold:
     """
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "low_uC_cm2", _coerce_float("low_uC_cm2", self.low_uC_cm2)
+        )
+        object.__setattr__(
+            self, "high_uC_cm2", _coerce_float("high_uC_cm2", self.high_uC_cm2)
+        )
         _check_bounds(
             "ChronicThreshold", "band", self.low_uC_cm2, self.high_uC_cm2,
             reference=self.reference,
@@ -873,18 +920,28 @@ def with_measured_cic(
     - ``None`` to drop it. The check that needed it does not run, says why, and the
       assessment's incomplete-limits note names the drop.
     """
-    if not math.isfinite(low_uC_cm2) or low_uC_cm2 <= 0:
-        raise ValueError(f"low_uC_cm2 must be finite and > 0, got {low_uC_cm2!r}")
-    high = low_uC_cm2 if high_uC_cm2 is None else high_uC_cm2
-    if not math.isfinite(high) or high <= 0:
-        raise ValueError(f"high_uC_cm2 must be finite and > 0, got {high_uC_cm2!r}")
+    if not isinstance(material, Material):
+        raise TypeError(
+            f"material must be a Material instance, got {type(material).__name__} ({material!r})"
+        )
+    low = _coerce_float("low_uC_cm2", low_uC_cm2)
+    high = low if high_uC_cm2 is None else _coerce_float("high_uC_cm2", high_uC_cm2)
+    if not (math.isfinite(low) and low > 0 and math.isfinite(high) and high > 0):
+        raise ValueError(
+            f"low_uC_cm2 and high_uC_cm2 must be finite and > 0, got ({low_uC_cm2!r}, {high_uC_cm2!r})"
+        )
+    pw = (
+        None
+        if pulse_width_us is None
+        else _coerce_float("pulse_width_us", pulse_width_us)
+    )
     measured = MeasuredRange(
-        low=low_uC_cm2 * 1e-3,
+        low=low * 1e-3,
         high=high * 1e-3,
         units="mC/cm2",
         reference="user_measurement",
         verified=False,
-        pulse_width_us=pulse_width_us,
+        pulse_width_us=pw,
         area_basis="geometric",
         note=note or "User-supplied measurement, not from published literature.",
     )
@@ -897,12 +954,22 @@ def with_measured_cic(
         window = None
         dropped.append("water window")
     elif isinstance(water_window, tuple):
+        if len(water_window) != 2:
+            raise ValueError(
+                f"water_window tuple must have 2 elements (cathodic_V, anodic_V), "
+                f"got {water_window!r}"
+            )
         window = WaterWindow(
             water_window[0], water_window[1], reference="user_measurement", verified=False,
             note="User-supplied potential limits, not from published literature.",
         )
-    else:
+    elif isinstance(water_window, WaterWindow):
         window = water_window
+    else:
+        raise TypeError(
+            f"water_window must be INHERIT, None, a (cathodic_V, anodic_V) tuple, or a "
+            f"WaterWindow, got {type(water_window).__name__}"
+        )
     threshold = material.chronic_threshold
     if isinstance(chronic_threshold, _Inherit):
         if threshold is not None:
@@ -911,6 +978,11 @@ def with_measured_cic(
         threshold = None
         dropped.append("chronic threshold")
     elif isinstance(chronic_threshold, tuple):
+        if len(chronic_threshold) != 2:
+            raise ValueError(
+                f"chronic_threshold tuple must have 2 elements (low_uC_cm2, high_uC_cm2), "
+                f"got {chronic_threshold!r}"
+            )
         threshold = ChronicThreshold(
             chronic_threshold[0], chronic_threshold[1],
             mechanism=(
@@ -921,8 +993,13 @@ def with_measured_cic(
             reference="user_measurement", verified=False,
             note="User-supplied threshold, not from published literature.",
         )
-    else:
+    elif isinstance(chronic_threshold, ChronicThreshold):
         threshold = chronic_threshold
+    else:
+        raise TypeError(
+            f"chronic_threshold must be INHERIT, None, a (low, high) tuple, or a "
+            f"ChronicThreshold, got {type(chronic_threshold).__name__}"
+        )
     kept = []
     if window is not None and window.inherited_from:
         kept.append("water window")

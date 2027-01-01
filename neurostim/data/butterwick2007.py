@@ -80,6 +80,8 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
+from ..geometry.base import _coerce_float
+
 Tissue = Literal["retina", "cam"]
 
 # --- anchor points, repeated exposure (>= 50 pulses), retina ----------------------
@@ -183,10 +185,22 @@ def threshold_A_per_cm2(
         number (for example :data:`QUOTED_DURATION_EXPONENT`, the -0.5 they quote) for a
         plain power law.
     """
+    if tissue not in ("retina", "cam"):
+        raise ValueError(f"tissue must be 'retina' or 'cam', got {tissue!r}")
+    pulse_width_us = _coerce_float("pulse_width_us", pulse_width_us)
     if pulse_width_us <= 0 or not math.isfinite(pulse_width_us):
         raise ValueError(f"pulse_width_us must be finite and > 0, got {pulse_width_us!r}")
-    if n_pulses < 1:
-        raise ValueError(f"n_pulses must be >= 1, got {n_pulses}")
+    n_pulses_f = _coerce_float("n_pulses", n_pulses)
+    if not math.isfinite(n_pulses_f) or n_pulses_f < 1:
+        raise ValueError(f"n_pulses must be finite and >= 1, got {n_pulses!r}")
+    if diameter_um is not None:
+        diameter_um = _coerce_float("diameter_um", diameter_um)
+        if not math.isfinite(diameter_um) or diameter_um <= 0:
+            raise ValueError(f"diameter_um must be finite and > 0, got {diameter_um!r}")
+    if exponent is not None:
+        exponent = _coerce_float("exponent", exponent)
+        if not math.isfinite(exponent):
+            raise ValueError(f"exponent must be finite, got {exponent!r}")
 
     ratio = pulse_width_us / ANCHOR_LONG_US
     if exponent is None:
@@ -203,22 +217,19 @@ def threshold_A_per_cm2(
     small = diameter_um is not None and diameter_um < CONSTANT_CURRENT_BELOW_UM
     # Single-pulse exposure tolerates more than the saturated repeated case -- measured
     # on the 1 mm pipette only, so not applied below 200 um (ledger 154).
-    if n_pulses < PULSE_COUNT_SATURATION and not small:
+    if n_pulses_f < PULSE_COUNT_SATURATION and not small:
         factor = (
             REPEATED_EXPOSURE_FACTOR_RETINA
             if tissue == "retina"
             else REPEATED_EXPOSURE_FACTOR_CAM
         )
         # Log-linear interpolation between 1 pulse and saturation.
-        fraction = math.log(n_pulses) / math.log(PULSE_COUNT_SATURATION)
+        fraction = math.log(n_pulses_f) / math.log(PULSE_COUNT_SATURATION)
         base *= factor ** (1.0 - fraction)
 
-    if diameter_um is not None:
-        if diameter_um <= 0:
-            raise ValueError(f"diameter_um must be > 0, got {diameter_um!r}")
-        if diameter_um < CONSTANT_CURRENT_BELOW_UM:
-            # Threshold total current is constant below 200 um, so J_th goes as d^-2.
-            base *= (CONSTANT_CURRENT_BELOW_UM / diameter_um) ** 2
+    if diameter_um is not None and diameter_um < CONSTANT_CURRENT_BELOW_UM:
+        # Threshold total current is constant below 200 um, so J_th goes as d^-2.
+        base *= (CONSTANT_CURRENT_BELOW_UM / diameter_um) ** 2
 
     return base
 
@@ -231,7 +242,10 @@ def measured_small_electrode_A_per_cm2(
     At the anchor's own pulse width (:data:`SMALL_ELECTRODE_PULSE_WIDTH_US`). For
     comparison only; :func:`threshold_A_per_cm2` sits below it (ledger 77, S-13).
     """
-    if not 0 < diameter_um < CONSTANT_CURRENT_BELOW_UM:
+    if tissue not in ("retina", "cam"):
+        raise ValueError(f"tissue must be 'retina' or 'cam', got {tissue!r}")
+    diameter_um = _coerce_float("diameter_um", diameter_um)
+    if not math.isfinite(diameter_um) or not 0 < diameter_um < CONSTANT_CURRENT_BELOW_UM:
         raise ValueError(
             f"the small-electrode anchor holds below {CONSTANT_CURRENT_BELOW_UM:g} um, "
             f"got {diameter_um!r}"
@@ -242,6 +256,9 @@ def measured_small_electrode_A_per_cm2(
 
 def size_regime(diameter_um: float) -> str:
     """Which electrode-size regime a diameter falls in."""
+    diameter_um = _coerce_float("diameter_um", diameter_um)
+    if not math.isfinite(diameter_um) or diameter_um <= 0:
+        raise ValueError(f"diameter_um must be finite and > 0, got {diameter_um!r}")
     if diameter_um < CONSTANT_CURRENT_BELOW_UM:
         return "constant-current (threshold density rises as d^-2)"
     if diameter_um > SIZE_INDEPENDENT_ABOVE_UM:
@@ -366,6 +383,11 @@ def compare(
     diameter_kind: str = "diameter",
 ) -> ThresholdComparison:
     """Compare an applied current density against the threshold."""
+    applied_A_per_cm2 = _coerce_float("applied_A_per_cm2", applied_A_per_cm2)
+    if not math.isfinite(applied_A_per_cm2) or applied_A_per_cm2 < 0:
+        raise ValueError(
+            f"applied_A_per_cm2 must be finite and >= 0, got {applied_A_per_cm2!r}"
+        )
     return ThresholdComparison(
         applied_A_per_cm2=applied_A_per_cm2,
         threshold_A_per_cm2=threshold_A_per_cm2(

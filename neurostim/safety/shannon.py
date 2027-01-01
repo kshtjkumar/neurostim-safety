@@ -152,9 +152,11 @@ def geometry_caveat(electrode: Electrode | None) -> str:
 
 
 def validate_k(k: float) -> None:
-    """Raise if ``k`` is not a finite number; warn-worthy values are handled elsewhere."""
-    if not math.isfinite(k):
-        raise ValueError(f"Shannon k must be finite, got {k!r}")
+    """Raise if ``k`` is not a finite number in float64 range for ``10**k``."""
+    if not math.isfinite(k) or abs(k) > 300.0:
+        raise ValueError(
+            f"Shannon k must be finite and within [-300, 300], got {k!r}"
+        )
 
 
 def k_is_supported(k: float) -> bool:
@@ -209,10 +211,8 @@ def conditions_warning(pulse_width_us: float, frequency_hz: float | None = None)
             f"pulse width {pulse_width_us:g} us is {pw_fold:.1f}x from the "
             f"{FIT_PULSE_WIDTH_US:g} us of the underlying data"
         )
-    if frequency_hz is not None:
-        f_fold = max(
-            frequency_hz / FIT_FREQUENCY_HZ, FIT_FREQUENCY_HZ / frequency_hz
-        )
+    if frequency_hz is not None and frequency_hz > FIT_FREQUENCY_HZ:
+        f_fold = frequency_hz / FIT_FREQUENCY_HZ
         if f_fold > 2.0:
             parts.append(
                 f"rate {frequency_hz:g} Hz is {f_fold:.1f}x from the "
@@ -285,7 +285,17 @@ def shannon_max_charge_uC(area_cm2: float, k: float = K_DEFAULT) -> float:
     validate_k(k)
     if not math.isfinite(area_cm2) or area_cm2 <= 0:
         raise ValueError(f"area_cm2 must be finite and > 0, got {area_cm2!r}")
-    seed = math.sqrt(area_cm2 * 10.0**k)
+    try:
+        seed = math.sqrt(area_cm2 * 10.0**k)
+    except OverflowError as exc:
+        raise ValueError(
+            f"Shannon max charge overflows float for area_cm2={area_cm2!r}, k={k!r}"
+        ) from exc
+    if not math.isfinite(seed) or seed <= 0.0:
+        raise ValueError(
+            f"Shannon max charge is not representable as a positive float for "
+            f"area_cm2={area_cm2!r}, k={k!r}"
+        )
     return floor_to_pass(
         seed,
         lambda charge_uC_: shannon_k(charge_uC_, area_cm2) <= k,
@@ -307,7 +317,11 @@ def shannon_max_charge_density_uC_cm2(
 
 
 def shannon_max_current_uA(
-    area_cm2: float, pulse_width_us: float, k: float = K_DEFAULT
+    area_cm2: float,
+    pulse_width_us: float,
+    k: float = K_DEFAULT,
+    *,
+    charge_scale: float = 1.0,
 ) -> float:
     """Maximum leading-phase current at a given area, pulse width and ``k``.
 
@@ -319,14 +333,27 @@ def shannon_max_current_uA(
         raise ValueError(
             f"pulse_width_us must be finite and > 0, got {pulse_width_us!r}"
         )
+    if not math.isfinite(charge_scale) or charge_scale <= 0:
+        raise ValueError(f"charge_scale must be finite and > 0, got {charge_scale!r}")
     max_charge = shannon_max_charge_uC(area_cm2, k)
+    if charge_scale == 1.0:
+        return floor_to_pass(
+            max_charge / (pulse_width_us * 1e-6),
+            lambda current_uA: shannon_k(charge_uC(current_uA, pulse_width_us), area_cm2)
+            <= k,
+            name="Shannon criterion",
+            # The metric's resolution in charge, carried to current by the same division.
+            plateau=_metric_plateau_uC(max_charge, area_cm2) / (pulse_width_us * 1e-6),
+        )
     return floor_to_pass(
-        max_charge / (pulse_width_us * 1e-6),
-        lambda current_uA: shannon_k(charge_uC(current_uA, pulse_width_us), area_cm2)
+        max_charge / (pulse_width_us * 1e-6 * charge_scale),
+        lambda current_uA: shannon_k(
+            charge_uC(current_uA, pulse_width_us) * charge_scale, area_cm2
+        )
         <= k,
         name="Shannon criterion",
-        # The metric's resolution in charge, carried to current by the same division.
-        plateau=_metric_plateau_uC(max_charge, area_cm2) / (pulse_width_us * 1e-6),
+        plateau=_metric_plateau_uC(max_charge, area_cm2)
+        / (pulse_width_us * 1e-6 * charge_scale),
     )
 
 
@@ -391,6 +418,8 @@ def max_current_interval_uA(
     area_cm2: float,
     pulse_width_us: float,
     k_bounds: tuple[float, float] = K_BOUNDS,
+    *,
+    charge_scale: float = 1.0,
 ) -> Interval:
     """Current limit across the whole supported ``k`` band rather than at one ``k``.
 
@@ -402,8 +431,8 @@ def max_current_interval_uA(
 
     low_k, high_k = k_bounds
     return Interval(
-        shannon_max_current_uA(area_cm2, pulse_width_us, low_k),
-        shannon_max_current_uA(area_cm2, pulse_width_us, high_k),
+        shannon_max_current_uA(area_cm2, pulse_width_us, low_k, charge_scale=charge_scale),
+        shannon_max_current_uA(area_cm2, pulse_width_us, high_k, charge_scale=charge_scale),
     )
 
 
@@ -412,6 +441,8 @@ def evaluate(
     area_cm2: float,
     pulse_width_us: float,
     k: float = K_DEFAULT,
+    *,
+    charge_scale: float = 1.0,
 ) -> ShannonResult:
     """Evaluate the full Shannon criterion and package the result."""
     return ShannonResult(
@@ -420,6 +451,8 @@ def evaluate(
         charge_per_phase_uC=charge_per_phase_uC,
         charge_density_uC_cm2=charge_per_phase_uC / area_cm2,
         max_charge_uC=shannon_max_charge_uC(area_cm2, k),
-        max_current_uA=shannon_max_current_uA(area_cm2, pulse_width_us, k),
+        max_current_uA=shannon_max_current_uA(
+            area_cm2, pulse_width_us, k, charge_scale=charge_scale
+        ),
         area_cm2=area_cm2,
     )
