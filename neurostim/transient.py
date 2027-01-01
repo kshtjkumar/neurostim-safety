@@ -167,6 +167,7 @@ def analyse(
     area_cm2: float,
     pulse_start_us: float = 0.0,
     access_window_fraction: float = 0.02,
+    resting_potential_V: float | None = None,
 ) -> TransientResult:
     """Separate access voltage from polarisation in a measured transient.
 
@@ -181,12 +182,25 @@ def analyse(
         Fraction of the pulse width over which the ohmic step is taken to be complete.
         The default of 2 % follows the usual practice of reading ``V_a`` immediately
         after onset, before appreciable interfacial charging.
+    resting_potential_V:
+        Known open-circuit resting potential (V) before the pulse. When omitted
+        (``None``), it is measured as the mean of all strictly pre-pulse samples
+        (``time_us < pulse_start_us``). If the trace contains no pre-pulse samples,
+        ``resting_potential_V`` must be supplied explicitly rather than silently
+        assuming 0 V, which would fold an offset resting potential into ``V_a`` and
+        understate polarisation.
     """
     current_uA = _coerce_float("current_uA", current_uA)
     pulse_width_us = _coerce_float("pulse_width_us", pulse_width_us)
     area_cm2 = _coerce_float("area_cm2", area_cm2)
     pulse_start_us = _coerce_float("pulse_start_us", pulse_start_us)
     access_window_fraction = _coerce_float("access_window_fraction", access_window_fraction)
+    if resting_potential_V is not None:
+        resting_potential_V = _coerce_float("resting_potential_V", resting_potential_V)
+        if not math.isfinite(resting_potential_V):
+            raise ValueError(
+                f"resting_potential_V must be finite, got {resting_potential_V!r}"
+            )
 
     t = np.asarray(time_us, dtype=float)
     v = np.asarray(voltage_V, dtype=float)
@@ -218,8 +232,17 @@ def analyse(
             f"got {access_window_fraction!r}"
         )
 
-    pre = t < pulse_start_us
-    resting = float(np.mean(v[pre])) if np.any(pre) else 0.0
+    if resting_potential_V is not None:
+        resting = resting_potential_V
+    else:
+        pre = t < pulse_start_us
+        if not np.any(pre):
+            raise ValueError(
+                "no pre-pulse samples (time_us < pulse_start_us) to determine "
+                "resting_potential_V; include pre-pulse baseline samples before "
+                "pulse_start_us or pass resting_potential_V explicitly"
+            )
+        resting = float(np.mean(v[pre]))
 
     # Strictly after pulse_start_us so a sample recorded at the step boundary (still at
     # resting potential before the hardware current step settles) does not dilute V_a.
@@ -240,13 +263,26 @@ def analyse(
     else:
         access_voltage = float(np.mean(v[access_mask]) - resting)
 
-    # Peak is the largest excursion from rest in the direction the pulse drives.
-    excursions = v[during] - resting
+    # Peak is the largest excursion from rest after the access window settles (falling back
+    # to the whole pulse only when every in-pulse sample lies inside the access window).
+    # Restricting to t > access_end prevents the first sample of a downward-sloping trace
+    # (when resting_potential_V is wrong) from reading above the access-window mean and
+    # fabricating spurious polarisation of the wrong polarity.
+    post = during & (t > access_end)
+    peak_mask = post if np.any(post) else during
+    excursions = v[peak_mask] - resting
     peak_index = int(np.argmax(np.abs(excursions)))
     peak_excursion = float(excursions[peak_index])
-    peak_potential = float(v[during][peak_index])
+    peak_potential = float(v[peak_mask][peak_index])
 
-    polarisation = abs(peak_excursion) - abs(access_voltage)
+    if access_voltage != 0.0 and peak_excursion != 0.0 and access_voltage * peak_excursion < 0.0:
+        raise ValueError(
+            f"onset access voltage ({access_voltage:+.4g} V) and peak excursion "
+            f"({peak_excursion:+.4g} V) relative to resting_potential_V = {resting:+.4g} V "
+            f"have opposite signs; check resting_potential_V and pulse_start_us"
+        )
+    direction = 1.0 if peak_excursion >= 0.0 else -1.0
+    polarisation = (peak_excursion - access_voltage) * direction
     interval = float(np.median(np.diff(t))) if t.size > 1 else math.nan
 
     return TransientResult(

@@ -180,9 +180,10 @@ class StrengthDurationFit:
     """Standard error of the chronaxie (delta method for Weiss, ``ln 2 * se(tau)`` for
     Lapicque); ``None`` with no residual degrees of freedom (ledger 37)."""
     chronaxie_ci95_us: tuple[float, float] | None = None
-    """95 % confidence interval, estimate +/- t(0.975, n - 2) x SE. At 5 % threshold noise,
-    widths 50-800 us and a true chronaxie of 200 us it covers 94 % of 4000 synthetic
-    replicates, whose estimates scatter with sd 27 us."""
+    """95 % log-scale Wald confidence interval, ``c * exp(+/- t(0.975, n - 2) * SE / c)``,
+    strictly positive and withheld when unbounded or wider than :data:`VACUOUS_RATIO`.
+    At 5 % threshold noise, widths 50-800 us and a true chronaxie of 200 us, Weiss
+    covers 94 % of 2000 synthetic replicates."""
     uncertainty_note: str = ""
     """Why no SE or interval is given, when the reason is the design rather than the
     number of points (ledger 178)."""
@@ -365,6 +366,21 @@ def fit_weiss(
         )
         chronaxie_se = float(math.sqrt(max(var_c, 0.0)))
 
+    interval = _log_interval(chronaxie, chronaxie_se, dof)
+    note = ""
+    if interval is not None and (
+        not math.isfinite(interval[1])
+        or interval[0] <= 0.0
+        or interval[1] > VACUOUS_RATIO * interval[0]
+    ):
+        note = (
+            f"the chronaxie's 95 % interval ({interval[0]:.4g}-{interval[1]:.4g} us) "
+            f"spans more than {VACUOUS_RATIO:g}x, so it does not bound the chronaxie. "
+            f"Include widths near the chronaxie"
+        )
+        rheobase_se = chronaxie_se = None
+        interval = None
+
     return StrengthDurationFit(
         model="weiss",
         rheobase_uA=rheobase,
@@ -374,7 +390,8 @@ def fit_weiss(
         n_points=int(w.size),
         rheobase_se_uA=rheobase_se,
         chronaxie_se_us=chronaxie_se,
-        chronaxie_ci95_us=_interval(chronaxie, chronaxie_se, dof),
+        chronaxie_ci95_us=interval,
+        uncertainty_note=note,
     )
 
 
@@ -507,22 +524,38 @@ def _unidentifiable_note(w: np.ndarray, rheobase: float, tau: float) -> str:
     With every width far above the chronaxie, ``I = R / (1 - exp(-W/tau))`` is flat at
     the rheobase and does not depend on ``tau``: its column of the Jacobian underflows
     to zero, and ``curve_fit``'s covariance then reports an SE of 0 for exactly the
-    parameter the data say nothing about. The Phase 6/7 review measured widths 2-8 ms at
-    5 % noise: 124 of 246 accepted fits with a near-zero SE, CI coverage 0.41.
+    parameter the data say nothing about. Conversely, with every width far below the
+    chronaxie, ``I ~ R * tau / W`` pins only the product ``R * tau`` (threshold charge)
+    and the two Jacobian columns become collinear.
     """
     x = w / tau
-    decay = np.exp(-x)
-    denominator = -np.expm1(-x)
+    col2 = np.where(x > 700.0, 0.0, -x * np.exp(-x) / (-np.expm1(-x)))
     # Relative sensitivities d ln I / d ln R and d ln I / d ln tau, one row per width.
-    jac = np.column_stack([np.ones_like(w), -x * decay / denominator])
+    jac = np.column_stack([np.ones_like(w), col2])
     s = np.linalg.svd(jac, compute_uv=False)
     if s[-1] > IDENTIFIABILITY_RCOND * s[0]:
         return ""
+    c = chronaxie_from_tau_us(tau)
+    if float(w.max()) < c:
+        return (
+            f"the chronaxie is not identifiable from this design: every width "
+            f"({float(w.min()):.4g}-{float(w.max()):.4g} us) is far below the fitted "
+            f"chronaxie ({c:.3g} us), so the data pin only threshold charge "
+            f"(rheobase * tau), not either parameter alone. Include widths near and "
+            f"above the chronaxie"
+        )
+    if float(w.min()) > c:
+        return (
+            f"the chronaxie is not identifiable from this design: every width "
+            f"({float(w.min()):.4g} us and up) is far above the fitted chronaxie "
+            f"({c:.3g} us), so the thresholds do not depend on it. "
+            f"Include widths near the chronaxie"
+        )
     return (
-        f"the chronaxie is not identifiable from this design: every width "
-        f"({float(w.min()):.4g} us and up) is far above the fitted chronaxie "
-        f"({chronaxie_from_tau_us(tau):.3g} us), so the thresholds do not depend on it. "
-        f"Include widths near the chronaxie"
+        f"the chronaxie is not identifiable from this design "
+        f"(widths {float(w.min()):.4g}-{float(w.max()):.4g} us vs fitted chronaxie "
+        f"{c:.3g} us): the Lapicque Jacobian is numerically rank-deficient. "
+        f"Include a wider span of widths around the chronaxie"
     )
 
 

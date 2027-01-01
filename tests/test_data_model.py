@@ -301,7 +301,9 @@ class TestSymmetricProtocolsDoNotMove:
     1.4300993160251108 -> 1.4306086118430048), and C3.12 restored it (ledger 135). C3.9 gave
     the return phase's fictitious full excursion the opposite polarity's C_eff; a balanced
     return phase only discharges the leading branch and never needs more than ``I_ret R``.
-    All keys are the aaf3c85 values again.
+    All keys are the aaf3c85 values again, except ``disc_sirof`` whose compliance voltage
+    and peak potential moved when SIROF's +0.6 V cathodic measurement bias stopped being
+    omitted from ``effective_capacitance_uF_cm2`` (C_eff 8333.3 -> 4166.7 uF/cm^2).
     """
 
     GOLDEN = {
@@ -332,8 +334,8 @@ class TestSymmetricProtocolsDoNotMove:
             StimProtocol(500.0, 50.0, 130.0, 1.0),
             {
                 "limiting_current_uA": 998.0887516949169,
-                "required_compliance_V": 1.4300993160251108,
-                "peak_electrode_potential_V": -0.0015278874536821948,
+                "required_compliance_V": 1.431627203478793,
+                "peak_electrode_potential_V": -0.0030557749073643896,
                 "net_dc_current_uA": 0.0,
                 "duty_cycle": 0.013,
             },

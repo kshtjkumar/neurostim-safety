@@ -755,6 +755,7 @@ def evaluate(
     counter_electrode: Electrode | None = None,
     counter_separation_um: float | None = None,
     resting_potential_V: float = 0.0,
+    medium: str = "saline",
 ) -> ComplianceResult:
     """Compute the voltage a stimulator must supply to deliver ``protocol``.
 
@@ -762,7 +763,11 @@ def evaluate(
     :func:`validate_counter` for what is refused and why. ``resting_potential_V`` sets the
     water-window headroom that caps the active electrode's train offset (ledger 140), and
     is checked against the material's window as the Water window check checks it.
+    ``medium`` selects whether derived interfacial capacitances use the saline CIC or the
+    in-vivo derated CIC (matching the water-window and charge-injection checks).
     """
+    if medium not in ("saline", "in_vivo"):
+        raise ValueError(f"medium must be 'saline' or 'in_vivo', got {medium!r}")
     validate_counter(
         electrode, counter_electrode, counter_separation_um, measured_impedance_ohm
     )
@@ -818,10 +823,10 @@ def evaluate(
             else get_material(counter_electrode.material)
         )
         counter_capacitance = effective_capacitance_uF_cm2(
-            counter_mat, anodic_first=not protocol.anodic_first
+            counter_mat, anodic_first=not protocol.anodic_first, medium=medium
         )
         counter_return_capacitance = effective_capacitance_uF_cm2(
-            counter_mat, anodic_first=protocol.anodic_first
+            counter_mat, anodic_first=protocol.anodic_first, medium=medium
         )
 
     total_r = access_r + counter_r - mutual_r + lead_resistance_ohm
@@ -840,13 +845,13 @@ def evaluate(
     measured_capacitance = capacitance_uF_cm2 is not None
     if capacitance_uF_cm2 is None:
         capacitance_uF_cm2 = effective_capacitance_uF_cm2(
-            mat, anodic_first=protocol.anodic_first
+            mat, anodic_first=protocol.anodic_first, medium=medium
         )
         # The return phase is the other polarity, whose C_eff differs for most materials
         # (Pt 250 cathodic against 125 anodic). A measured capacitance is one value and is
         # used for both phases.
         return_capacitance = effective_capacitance_uF_cm2(
-            mat, anodic_first=not protocol.anodic_first
+            mat, anodic_first=not protocol.anodic_first, medium=medium
         )
     else:
         return_capacitance = capacitance_uF_cm2

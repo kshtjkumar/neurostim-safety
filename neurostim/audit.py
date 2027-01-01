@@ -441,9 +441,14 @@ def record(
         ww = material.water_window
         ct = material.chronic_threshold
         constants_v6 = {
+            "cic_cathodic_bias_V": cic.cathodic_bias_V,
+            "cic_anodic_bias_V": cic.anodic_bias_V,
             "water_window_verified": ww.verified if ww is not None else None,
             "water_window_reference": ww.reference if ww is not None else None,
             "water_window_scale": ww.scale if ww is not None else None,
+            "water_window_relative_to_rest": (
+                ww.relative_to_rest if ww is not None else None
+            ),
             "water_window_inherited_from": (ww.inherited_from or None) if ww is not None else None,
             "chronic_threshold_verified": ct.verified if ct is not None else None,
             "chronic_threshold_reference": ct.reference if ct is not None else None,

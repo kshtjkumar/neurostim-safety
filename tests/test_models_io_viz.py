@@ -1201,15 +1201,17 @@ class TestTheLapicqueIntervalIsLogScaleWithANarrowDesignCaveat:
         assert high == pytest.approx(c * math.exp(half), rel=1e-12)
         assert low > 0 and (high - c) > (c - low)  # asymmetric, positive
 
-    def test_weiss_keeps_its_linear_interval(self):
+    def test_weiss_uses_the_log_scale_wald_interval(self):
         from scipy.stats import t as student_t
 
         fit = sd.fit_weiss(self.WIDTHS, self.THRESHOLDS)
         assert fit.chronaxie_se_us is not None and fit.chronaxie_ci95_us is not None
-        half = float(student_t.ppf(0.975, self.WIDTHS.size - 2)) * fit.chronaxie_se_us
+        c, se = fit.chronaxie_us, fit.chronaxie_se_us
+        half = float(student_t.ppf(0.975, self.WIDTHS.size - 2)) * se / c
         low, high = fit.chronaxie_ci95_us
-        assert low == pytest.approx(fit.chronaxie_us - half, rel=1e-12)
-        assert high == pytest.approx(fit.chronaxie_us + half, rel=1e-12)
+        assert low == pytest.approx(c * math.exp(-half), rel=1e-12)
+        assert high == pytest.approx(c * math.exp(half), rel=1e-12)
+        assert low > 0.0
         assert fit.coverage_caveat == ""
 
     def test_a_narrow_design_carries_the_measured_coverage(self):

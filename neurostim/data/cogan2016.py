@@ -29,6 +29,7 @@ package uses 1.86 for that point, which is what
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 # --- the microelectrode regime ----------------------------------------------------
@@ -59,7 +60,15 @@ From Butterwick et al. (2007); equivalently 3e-4 to 7e-4 cm^2.
 """
 
 MACRO_MICRO_BOUNDARY_AREA_CM2 = (3e-4, 7e-4)
-"""The same boundary expressed as geometric surface area."""
+"""The same boundary expressed as geometric surface area (Cogan's rounded quote)."""
+
+MACRO_MICRO_BOUNDARY_DISC_AREA_CM2 = (
+    math.pi * (MACRO_MICRO_BOUNDARY_DIAMETER_UM[0] / 2.0) ** 2 * 1e-8,
+    math.pi * (MACRO_MICRO_BOUNDARY_DIAMETER_UM[1] / 2.0) ** 2 * 1e-8,
+)
+"""Exact circular-disc areas matching :data:`MACRO_MICRO_BOUNDARY_DIAMETER_UM`
+(200-300 um -> 3.1416e-4 to 7.0686e-4 cm^2), aligning the micro/transition regime
+with Butterwick's 200 um constant-current boundary on 196-199 um discs."""
 
 FAR_FIELD_DISTANCE_ELECTRODE_DIAMETERS = (2.0, 5.0)
 """Far-field begins at roughly 2-5 times the largest exposed electrode dimension."""
@@ -71,16 +80,17 @@ MICROELECTRODE_POINT_SOURCE_DISTANCE_UM = 50.0
 def is_microelectrode(area_cm2: float) -> bool:
     """Whether an electrode is small enough that the Shannon relation stops applying.
 
-    Uses the lower edge of the reported boundary, so the classification is conservative:
-    an electrode is only treated as a microelectrode once it is unambiguously below the
-    range where macroelectrode scaling was observed.
+    Uses the circular-disc area corresponding to Butterwick's 200 um lower boundary
+    (:data:`MACRO_MICRO_BOUNDARY_DISC_AREA_CM2`), so a 196-199 um disc is classified
+    consistently as a microelectrode in both Cogan's regime check and Butterwick's
+    constant-current regime while a 200 um disc enters the transition band.
     """
-    return area_cm2 < MACRO_MICRO_BOUNDARY_AREA_CM2[0]
+    return area_cm2 < MACRO_MICRO_BOUNDARY_DISC_AREA_CM2[0]
 
 
 def in_regime_transition(area_cm2: float) -> bool:
     """Whether an electrode falls inside the ambiguous macro/micro boundary band."""
-    low, high = MACRO_MICRO_BOUNDARY_AREA_CM2
+    low, high = MACRO_MICRO_BOUNDARY_DISC_AREA_CM2
     return low <= area_cm2 <= high
 
 

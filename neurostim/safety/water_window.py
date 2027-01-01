@@ -62,26 +62,42 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from ..data import cogan2016
 from ..geometry.base import _coerce_float
-from ..materials import Material, WaterWindow, get_material
+from ..materials import Material, WaterWindow, get_material, is_in_vivo_measured
 from ..protocol import CHARGE_BALANCE_REL_TOLERANCE
 
 DOUBLE_LAYER_CAPACITANCE_uF_cm2 = 20.0
 """Canonical smooth-metal double-layer capacitance (Merrill et al. 2005, footnote 2)."""
 
 
+def _validate_medium(medium: str) -> None:
+    if medium not in ("saline", "in_vivo"):
+        raise ValueError(f"medium must be 'saline' or 'in_vivo', got {medium!r}")
+
+
 def effective_capacitance_uF_cm2(
-    material: Material | str, *, anodic_first: bool | None = None
+    material: Material | str,
+    *,
+    anodic_first: bool | None = None,
+    medium: str = "saline",
 ) -> float:
     """Interfacial capacitance implied by a material's own CIC and water window.
 
-    Defined so that injecting the charge-injection limit brings the electrode exactly to
-    the window edge, which is the definition of that limit. Falls back to the
-    double-layer value when the material has no window on record.
+    Defined so that injecting the charge-injection limit from the bias at which that
+    limit was measured brings the electrode exactly to the window edge, which is the
+    definition of that limit. Falls back to the double-layer value when the material
+    has no window on record.
 
-    For platinum this returns 250 uF/cm^2 rather than 20, an order of magnitude above
-    double-layer storage and consistent with its known pseudocapacitance.
+    When ``medium == "in_vivo"``, applies the same in-vivo derating factor from
+    :mod:`neurostim.data.cogan2016` that the charge-injection check applies (unless the
+    material's CIC was already measured in vivo).
+
+    For platinum in saline this returns 250 uF/cm^2 cathodic-first rather than 20, an
+    order of magnitude above double-layer storage and consistent with its known
+    pseudocapacitance.
     """
+    _validate_medium(medium)
     mat = material if isinstance(material, Material) else get_material(material)
     if mat.water_window is None:
         return DOUBLE_LAYER_CAPACITANCE_uF_cm2
@@ -92,26 +108,33 @@ def effective_capacitance_uF_cm2(
         # C = limit / available_V, so it enlarged C and understated the excursion. For Pt
         # the smallest is the anodic-first 100 uC/cm^2 over 0.8 V.
         return min(
-            effective_capacitance_uF_cm2(mat, anodic_first=True),
-            effective_capacitance_uF_cm2(mat, anodic_first=False),
+            effective_capacitance_uF_cm2(mat, anodic_first=True, medium=medium),
+            effective_capacitance_uF_cm2(mat, anodic_first=False, medium=medium),
         )
     # The CIC is the charge that just reaches the window edge, so the widest measured
     # value defines the excursion per coulomb.
     limit = mat.cic_uC_cm2("optimistic", anodic_first)
-    # Use the half-window the leading phase actually swings toward. An anodic-first
-    # pulse drives the electrode positive and is bounded by the anodic limit; a
-    # cathodic-first pulse by the cathodic one. Windows are not symmetric, so this
-    # matters.
+    if medium == "in_vivo" and not is_in_vivo_measured(mat):
+        reported = cogan2016.derating_for(mat.key)
+        if reported is not None:
+            limit = limit / reported.worst
+    # Use the potential swing from the measurement bias to the window edge the leading
+    # phase actually swings toward. An anodic-first pulse drives the electrode positive
+    # and is bounded by the anodic limit; a cathodic-first pulse by the cathodic one.
+    # For SIROF's +0.6 V interpulse bias (cathodic_bias_V = 0.6), the cathodic swing to
+    # -0.6 V is 1.2 V rather than 0.6 V, avoiding double-counting the bias.
     if anodic_first:
-        available_V = abs(mat.water_window.anodic_V)
+        available_V = mat.water_window.anodic_V - mat.cic.anodic_bias_V
     else:
-        available_V = abs(mat.water_window.cathodic_V)
+        available_V = mat.cic.cathodic_bias_V - mat.water_window.cathodic_V
     if available_V <= 0:  # pragma: no cover - windows always straddle zero here
         return DOUBLE_LAYER_CAPACITANCE_uF_cm2
     return limit / available_V
 
 
-def interface_model_note(material: Material, *, measured: bool) -> str:
+def interface_model_note(
+    material: Material, *, measured: bool, medium: str = "saline"
+) -> str:
     """Where the interfacial capacitance came from, as every surface names it.
 
     A caller-supplied capacitance is named as such; it used to be labelled "derived from
@@ -120,11 +143,19 @@ def interface_model_note(material: Material, *, measured: bool) -> str:
     excursion, the peak potential and the compliance polarisation, and only the Charge
     injection row used to say so (ledgers 19, 60).
     """
+    _validate_medium(medium)
     if measured:
         return "capacitance supplied by the caller"
     if material.water_window is None:
         return "no window on record; smooth-metal double-layer capacitance"
-    note = "capacitance derived from the material's own CIC and window"
+    if (
+        medium == "in_vivo"
+        and not is_in_vivo_measured(material)
+        and cogan2016.derating_for(material.key) is not None
+    ):
+        note = "capacitance derived from the material's in-vivo derated CIC and window"
+    else:
+        note = "capacitance derived from the material's own CIC and window"
     if not material.cic.verified:
         note += (
             ", PROVISIONAL: the charge-injection limit it is derived from is unverified "
@@ -170,7 +201,7 @@ def validate_resting_potential_V(
         )
     mat = material if isinstance(material, Material) else get_material(material)
     window = mat.water_window
-    if window is None or window.contains(resting_potential_V):
+    if window is None or window.relative_to_rest or window.contains(resting_potential_V):
         return
     raise ValueError(
         f"resting_potential_V = {resting_potential_V:g} V is outside {mat.key}'s water "
@@ -209,6 +240,8 @@ def drift_headroom_V(
     Non-negative whenever the resting potential is inside the window, which
     :func:`validate_resting_potential_V` guarantees at construction.
     """
+    if window.relative_to_rest:
+        return window.anodic_V if anodic else -window.cathodic_V
     if anodic:
         return window.anodic_V - resting_potential_V
     return resting_potential_V - window.cathodic_V
@@ -405,10 +438,10 @@ class WaterWindowResult:
         """
         if self.window is None:
             return True
-        if not self.window.contains(self.peak_potential_V):
+        if not self.window.contains_at(self.peak_potential_V, self.resting_potential_V):
             return False
-        return self.return_peak_potential_V is None or self.window.contains(
-            self.return_peak_potential_V
+        return self.return_peak_potential_V is None or self.window.contains_at(
+            self.return_peak_potential_V, self.resting_potential_V
         )
 
     @property
@@ -416,16 +449,17 @@ class WaterWindowResult:
         """Volts remaining before the relevant window boundary is reached."""
         if self.window is None:
             return math.inf
+        low_V, high_V = self.window.effective_bounds(self.resting_potential_V)
         if self.polarity == "anodic":
-            leading = self.window.anodic_V - self.peak_potential_V
+            leading = high_V - self.peak_potential_V
         else:
-            leading = self.peak_potential_V - self.window.cathodic_V
+            leading = self.peak_potential_V - low_V
         if self.return_peak_potential_V is None:
             return leading
         if self.polarity == "anodic":
-            returning = self.return_peak_potential_V - self.window.cathodic_V
+            returning = self.return_peak_potential_V - low_V
         else:
-            returning = self.window.anodic_V - self.return_peak_potential_V
+            returning = high_V - self.return_peak_potential_V
         return min(leading, returning)
 
     def describe(self) -> str:
@@ -486,6 +520,7 @@ def evaluate(
     resting_potential_V: float = 0.0,
     capacitance_uF_cm2: float | None = None,
     anodic_first_for_capacitance: bool | None = None,
+    medium: str = "saline",
     net_dc_current_uA: float | None = None,
     area_cm2: float | None = None,
     train_duration_s: float | None = None,
@@ -550,14 +585,15 @@ def evaluate(
             "recovered_charge_uC is required with the drift inputs: r_a * Q, or 0.0 for a "
             "monophasic pulse"
         )
+    _validate_medium(medium)
     mat = material if isinstance(material, Material) else get_material(material)
     validate_resting_potential_V(mat, resting_potential_V)
     measured = capacitance_uF_cm2 is not None
     if capacitance_uF_cm2 is None:
         capacitance_uF_cm2 = effective_capacitance_uF_cm2(
-            mat, anodic_first=anodic_first_for_capacitance
+            mat, anodic_first=anodic_first_for_capacitance, medium=medium
         )
-    interface_model = interface_model_note(mat, measured=measured)
+    interface_model = interface_model_note(mat, measured=measured, medium=medium)
     excursion = polarisation_V(charge_density_uC_cm2, capacitance_uF_cm2)
     polarity = "anodic" if anodic_first else "cathodic"
     sign = 1.0 if anodic_first else -1.0
@@ -599,7 +635,9 @@ def evaluate(
         return_capacitance = (
             capacitance_uF_cm2
             if measured
-            else effective_capacitance_uF_cm2(mat, anodic_first=not anodic_first)
+            else effective_capacitance_uF_cm2(
+                mat, anodic_first=not anodic_first, medium=medium
+            )
         )
         return_excursion = polarisation_V(
             charge_density_uC_cm2 * overshoot_frac, return_capacitance
@@ -624,7 +662,9 @@ def evaluate(
         # capacitance is one value, and so is the polarity-blind default (ledger 8).
         drift_capacitance = capacitance_uF_cm2
         if not measured and drift_anodic != anodic_first_for_capacitance:
-            drift_capacitance = effective_capacitance_uF_cm2(mat, anodic_first=drift_anodic)
+            drift_capacitance = effective_capacitance_uF_cm2(
+                mat, anodic_first=drift_anodic, medium=medium
+            )
         drift = DcDrift(
             net_dc_current_uA=net_dc_current_uA,
             window_headroom_V=headroom,
@@ -658,6 +698,7 @@ def max_charge_density_in_window_uC_cm2(
     anodic_first: bool = False,
     resting_potential_V: float = 0.0,
     capacitance_uF_cm2: float | None = None,
+    medium: str = "saline",
 ) -> float:
     """Charge density that just reaches the window boundary under the capacitive model.
 
@@ -666,6 +707,7 @@ def max_charge_density_in_window_uC_cm2(
     answer 1400 uC/cm^2 "allowed" for a platinum interface resting 4.2 V past its anodic
     limit (ledger 14). See :func:`validate_resting_potential_V`.
     """
+    _validate_medium(medium)
     mat = material if isinstance(material, Material) else get_material(material)
     validate_resting_potential_V(mat, resting_potential_V)
     if mat.water_window is None:
@@ -675,12 +717,11 @@ def max_charge_density_in_window_uC_cm2(
         # window criterion, so a different charge density reaches it depending on which
         # reactions the leading phase can access. The capacitance follows suit.
         capacitance_uF_cm2 = effective_capacitance_uF_cm2(
-            mat, anodic_first=anodic_first
+            mat, anodic_first=anodic_first, medium=medium
         )
-    if anodic_first:
-        available_V = mat.water_window.anodic_V - resting_potential_V
-    else:
-        available_V = resting_potential_V - mat.water_window.cathodic_V
+    available_V = drift_headroom_V(
+        mat.water_window, resting_potential_V, anodic=anodic_first
+    )
     if available_V <= 0:
         return 0.0
     return available_V * capacitance_uF_cm2

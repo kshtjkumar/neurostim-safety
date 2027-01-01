@@ -20,7 +20,7 @@ import math
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from .geometry.base import _coerce_float
+from .geometry.base import _coerce_bool, _coerce_float
 from .references import cite
 
 BODY_TEMPERATURE_C = 37.0
@@ -98,6 +98,10 @@ class MeasuredRange:
     """Sub-range measured with anodic-first pulsing, if the source resolved it."""
     cathodic_first_range: tuple[float, float] | None = None
     """Sub-range measured with cathodic-first pulsing, if the source resolved it."""
+    cathodic_bias_V: float = 0.0
+    """Interpulse bias (V) at which the cathodic optimistic CIC was measured (0 V if unbiased)."""
+    anodic_bias_V: float = 0.0
+    """Interpulse bias (V) at which the anodic optimistic CIC was measured (0 V if unbiased)."""
     note: str = ""
 
     def __post_init__(self) -> None:
@@ -130,6 +134,11 @@ class MeasuredRange:
                     attr,
                     (_coerce_float(f"{attr}[0]", sub[0]), _coerce_float(f"{attr}[1]", sub[1])),
                 )
+        for attr in ("cathodic_bias_V", "anodic_bias_V"):
+            bias_v = _coerce_float(attr, getattr(self, attr))
+            if not math.isfinite(bias_v):
+                raise ValueError(f"{attr} must be finite, got {bias_v!r}")
+            object.__setattr__(self, attr, bias_v)
         # Each bound must be a positive finite number (ledger 24). ``high < low`` alone is
         # False for NaN, so a NaN bound constructed and every policy that read it returned
         # nan; inf and non-positive bounds passed too.
@@ -280,12 +289,20 @@ class WaterWindow:
     presenting them as the user material's own. Empty for a value published for this
     material.
     """
+    relative_to_rest: bool = False
+    """Whether ``cathodic_V`` and ``anodic_V`` are polarisation excursions relative to the
+    open-circuit resting potential rather than fixed reference-electrode potentials (e.g.
+    316LVM's +/-1.2 V of polarisation from rest). When ``True``, the effective bounds at
+    ``resting_potential_V`` are ``[resting_potential_V + cathodic_V,
+    resting_potential_V + anodic_V]``."""
 
     def __post_init__(self) -> None:
         cathodic = _coerce_float("cathodic_V", self.cathodic_V)
         anodic = _coerce_float("anodic_V", self.anodic_V)
+        rel = _coerce_bool("relative_to_rest", self.relative_to_rest)
         object.__setattr__(self, "cathodic_V", cathodic)
         object.__setattr__(self, "anodic_V", anodic)
+        object.__setattr__(self, "relative_to_rest", rel)
         if not (math.isfinite(cathodic) and math.isfinite(anodic)):
             raise ValueError(
                 f"WaterWindow limits must be finite, got [{cathodic!r}, {anodic!r}] "
@@ -296,6 +313,11 @@ class WaterWindow:
                 f"WaterWindow cathodic limit ({cathodic} V) must be below the "
                 f"anodic limit ({anodic} V) for reference {self.reference!r}"
             )
+        if rel and not (cathodic < 0.0 < anodic):
+            raise ValueError(
+                f"relative_to_rest WaterWindow must straddle 0 V (cathodic < 0 < anodic), "
+                f"got [{cathodic!r}, {anodic!r}] for reference {self.reference!r}"
+            )
         cite(self.reference)
 
     @property
@@ -303,9 +325,25 @@ class WaterWindow:
         """Total width of the window in volts."""
         return self.anodic_V - self.cathodic_V
 
+    def effective_bounds(self, resting_potential_V: float = 0.0) -> tuple[float, float]:
+        """``(cathodic_V, anodic_V)`` bounds for an electrode resting at ``resting_potential_V``."""
+        if self.relative_to_rest:
+            return (
+                resting_potential_V + self.cathodic_V,
+                resting_potential_V + self.anodic_V,
+            )
+        return (self.cathodic_V, self.anodic_V)
+
     def contains(self, potential_V: float) -> bool:
         """Whether an electrode potential lies inside the window."""
         return self.cathodic_V <= potential_V <= self.anodic_V
+
+    def contains_at(
+        self, potential_V: float, resting_potential_V: float = 0.0
+    ) -> bool:
+        """Whether ``potential_V`` lies inside the window from ``resting_potential_V``."""
+        low, high = self.effective_bounds(resting_potential_V)
+        return low <= potential_V <= high
 
     def describe(self) -> str:
         """Human-readable window with provenance flag."""
@@ -597,6 +635,7 @@ _MATERIAL_LIST: tuple[Material, ...] = (
             pulse_width_us=400.0,
             waveform="biphasic",
             bias="0.6 V vs Ag|AgCl interpulse bias for the high end",
+            cathodic_bias_V=0.6,
             measured_area_cm2=2e-5,
             area_basis="geometric",
             note=(
@@ -803,6 +842,7 @@ _MATERIAL_LIST: tuple[Material, ...] = (
             anodic_V=1.2,
             reference="riedy_walter1996",
             scale="of polarisation from rest (measured vs SCE)",
+            relative_to_rest=True,
             note=(
                 "Not a water window: this is the reported reversible charge-injection "
                 "limit for 316LVM, which Riedy & Walter cite from their ref. [5], Lan, "
@@ -889,12 +929,21 @@ INHERIT = _Inherit()
 """The default for :func:`with_measured_cic`'s ``water_window`` and ``chronic_threshold``."""
 
 
+def is_in_vivo_measured(material: Material) -> bool:
+    """Whether ``material.cic`` was itself measured in vivo (no saline derating needed)."""
+    medium_norm = material.cic.medium.strip().lower().replace("_", " ")
+    return medium_norm == "in vivo" or (
+        "in vivo" in medium_norm and "not in vivo" not in medium_norm
+    )
+
+
 def with_measured_cic(
     material: Material,
     low_uC_cm2: float,
     high_uC_cm2: float | None = None,
     *,
     pulse_width_us: float | None = None,
+    medium: Literal["saline", "in_vivo"] | None = None,
     note: str = "",
     water_window: WaterWindow | tuple[float, float] | _Inherit | None = INHERIT,
     chronic_threshold: ChronicThreshold | tuple[float, float] | _Inherit | None = INHERIT,
@@ -935,6 +984,8 @@ def with_measured_cic(
         if pulse_width_us is None
         else _coerce_float("pulse_width_us", pulse_width_us)
     )
+    if medium is not None and medium not in ("saline", "in_vivo"):
+        raise ValueError(f"medium must be 'saline' or 'in_vivo', got {medium!r}")
     measured = MeasuredRange(
         low=low * 1e-3,
         high=high * 1e-3,
@@ -942,6 +993,7 @@ def with_measured_cic(
         reference="user_measurement",
         verified=False,
         pulse_width_us=pw,
+        medium="" if medium is None else medium,
         area_basis="geometric",
         note=note or "User-supplied measurement, not from published literature.",
     )

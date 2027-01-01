@@ -284,8 +284,11 @@ class TestWaterWindowConsistency:
         from neurostim.safety import water_window as ww
 
         material = get_material(key)
+        bias_V = (
+            material.cic.anodic_bias_V if anodic_first else material.cic.cathodic_bias_V
+        )
         reached = ww.max_charge_density_in_window_uC_cm2(
-            material, anodic_first=anodic_first
+            material, anodic_first=anodic_first, resting_potential_V=bias_V
         )
         assert reached == pytest.approx(
             material.cic_uC_cm2("optimistic", anodic_first), rel=0.01
@@ -446,7 +449,8 @@ class TestComplianceConsistency:
             ww.effective_capacitance_uF_cm2(material, anodic_first=False),
         )
         assert material.water_window is not None
-        assert excursion == pytest.approx(abs(material.water_window.cathodic_V))
+        expected_swing = material.cic.cathodic_bias_V - material.water_window.cathodic_V
+        assert excursion == pytest.approx(expected_swing)
 
     def test_required_voltage_is_ohmic_plus_polarisation(self):
         """A balanced symmetric pulse is bound by its leading phase: ohmic drop plus the

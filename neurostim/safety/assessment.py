@@ -973,10 +973,8 @@ def _water_window_seed_uA(
     window = result.window
     if window is None:  # pragma: no cover - the caller returns inf before reaching here
         raise ValueError(f"{result.material_key} has no water window on record")
-    available_V = (
-        window.anodic_V - result.resting_potential_V
-        if protocol.anodic_first
-        else result.resting_potential_V - window.cathodic_V
+    available_V = ww_mod.drift_headroom_V(
+        window, result.resting_potential_V, anodic=protocol.anodic_first
     )
     seed_density = max(available_V, 0.0) * result.capacitance_uF_cm2
     pulse_width_s = protocol.pulse_width_us * 1e-6
@@ -990,10 +988,8 @@ def _water_window_seed_uA(
         and protocol.recovered_fraction > 1.0
     ):
         overshoot_frac = protocol.recovered_fraction - 1.0
-        opp_available_V = (
-            window.anodic_V - result.resting_potential_V
-            if not protocol.anodic_first
-            else result.resting_potential_V - window.cathodic_V
+        opp_available_V = ww_mod.drift_headroom_V(
+            window, result.resting_potential_V, anodic=not protocol.anodic_first
         )
         opp_cap = result.return_capacitance_uF_cm2 or result.capacitance_uF_cm2
         terms.append(
@@ -1062,11 +1058,16 @@ def _water_window_search(
             charge_uC(current_uA, protocol.pulse_width_us), area_cm2
         )
         excursion = ww_mod.polarisation_V(density, result.capacitance_uF_cm2)
-        if not window.contains(result.resting_potential_V + sign * excursion):
+        if not window.contains_at(
+            result.resting_potential_V + sign * excursion, result.resting_potential_V
+        ):
             return False
         if has_return_overshoot:
             ret_excursion = ww_mod.polarisation_V(density * overshoot_frac, opp_cap)
-            if not window.contains(result.resting_potential_V - sign * ret_excursion):
+            if not window.contains_at(
+                result.resting_potential_V - sign * ret_excursion,
+                result.resting_potential_V,
+            ):
                 return False
         # The second clause: what one pulse does, and then what the train does. An
         # unrecovered offset ramps the interface toward the edge whatever the peak
@@ -1095,13 +1096,14 @@ def _water_window_search(
     # of the leading edge the interface travels |edge - rest|, which can sit in a coarser
     # binade than either edge -- 1.1 V from -0.2 V to TiN's +0.9 V -- and the plateau was
     # then declared at half the check's true resolution.
+    low_V, high_V = window.effective_bounds(result.resting_potential_V)
     potential_ulp = math.ulp(
         max(
             abs(result.resting_potential_V),
-            abs(window.cathodic_V),
-            abs(window.anodic_V),
-            abs(window.cathodic_V - result.resting_potential_V),
-            abs(window.anodic_V - result.resting_potential_V),
+            abs(low_V),
+            abs(high_V),
+            abs(low_V - result.resting_potential_V),
+            abs(high_V - result.resting_potential_V),
         )
     )
     lead_plateau_uA = (
@@ -1113,15 +1115,15 @@ def _water_window_search(
     plateau_uA = lead_plateau_uA
     if has_return_overshoot:
         lead_avail = max(
-            window.anodic_V - result.resting_potential_V
-            if protocol.anodic_first
-            else result.resting_potential_V - window.cathodic_V,
+            ww_mod.drift_headroom_V(
+                window, result.resting_potential_V, anodic=protocol.anodic_first
+            ),
             0.0,
         )
         opp_avail = max(
-            window.anodic_V - result.resting_potential_V
-            if not protocol.anodic_first
-            else result.resting_potential_V - window.cathodic_V,
+            ww_mod.drift_headroom_V(
+                window, result.resting_potential_V, anodic=not protocol.anodic_first
+            ),
             0.0,
         )
         if opp_avail * opp_cap / overshoot_frac <= lead_avail * result.capacitance_uF_cm2:
@@ -1683,12 +1685,13 @@ def _water_window_check(
     if not result.passes:
         return_breach_worse = False
         if result.window is not None and result.return_peak_potential_V is not None:
+            low_V, high_V = result.window.effective_bounds(result.resting_potential_V)
             if result.polarity == "anodic":
-                leading_headroom = result.window.anodic_V - result.peak_potential_V
-                returning_headroom = result.return_peak_potential_V - result.window.cathodic_V
+                leading_headroom = high_V - result.peak_potential_V
+                returning_headroom = result.return_peak_potential_V - low_V
             else:
-                leading_headroom = result.peak_potential_V - result.window.cathodic_V
-                returning_headroom = result.window.anodic_V - result.return_peak_potential_V
+                leading_headroom = result.peak_potential_V - low_V
+                returning_headroom = high_V - result.return_peak_potential_V
             return_breach_worse = returning_headroom < leading_headroom
         if return_breach_worse and result.return_peak_potential_V is not None:
             summary = (
@@ -2382,6 +2385,7 @@ class SafetyCalculator:
             resting_potential_V=self.resting_potential_V,
             capacitance_uF_cm2=self.capacitance_uF_cm2,
             anodic_first_for_capacitance=self.p.anodic_first,
+            medium=self.medium,
             # The three facts the DC-drift clause needs, and the only three: the offset,
             # the area it charges and how long it is applied for. Zero whenever Charge
             # balance calls the waveform balanced, so the two checks read one test and
@@ -2412,6 +2416,7 @@ class SafetyCalculator:
             counter_separation_um=self.counter_separation_um,
             # The headroom that caps the train offset is the Water window check's own.
             resting_potential_V=self.resting_potential_V,
+            medium=self.medium,
         )
 
         counter_result = None

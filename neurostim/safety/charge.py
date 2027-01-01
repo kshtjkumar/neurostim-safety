@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..data import cogan2016
-from ..materials import Material, Policy, get_material
+from ..materials import Material, Policy, get_material, is_in_vivo_measured
 from ..uncertainty import Interval
 from ..units import charge_uC
 from ._limits import floor_to_pass, format_limit
@@ -305,18 +305,31 @@ def evaluate(
     derating_provisional = False
     measured_from: float | None = None
     if medium == "in_vivo":
-        reported = cogan2016.derating_for(mat.key)
-        if reported is None:
+        if is_in_vivo_measured(mat):
             derating_note = (
-                f"no in vivo derating is reported for {mat.key}; the saline limit is "
-                f"used unchanged and is likely optimistic"
+                f"{mat.key} limit was already measured in vivo; no additional "
+                f"saline-to-in-vivo derating applied"
             )
         else:
-            derating = reported.worst
-            derating_note = reported.describe()
-            limit = limit / derating
-            measured_from = reported.shortest_measured_pulse_width_us
-            derating_provisional = measured_from is not None and pulse_width_us < measured_from
+            reported = cogan2016.derating_for(mat.key)
+            if reported is None:
+                derating_note = (
+                    f"no in vivo derating is reported for {mat.key}; the saline limit is "
+                    f"used unchanged and is likely optimistic"
+                )
+            else:
+                derating = reported.worst
+                derating_note = reported.describe()
+                if mat.cic.reference == "user_measurement" and not mat.cic.medium:
+                    derating_note += (
+                        " (applied conservatively; if your measurement was already taken "
+                        "in vivo, pass medium='in_vivo' to with_measured_cic)"
+                    )
+                limit = limit / derating
+                measured_from = reported.shortest_measured_pulse_width_us
+                derating_provisional = (
+                    measured_from is not None and pulse_width_us < measured_from
+                )
 
     warning = ""
     measured_pw = mat.cic.pulse_width_us
