@@ -17,6 +17,7 @@ and are surfaced as ``PROVISIONAL`` everywhere they are used.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -342,8 +343,10 @@ class WaterWindow:
         self, potential_V: float, resting_potential_V: float = 0.0
     ) -> bool:
         """Whether ``potential_V`` lies inside the window from ``resting_potential_V``."""
-        low, high = self.effective_bounds(resting_potential_V)
-        return low <= potential_V <= high
+        if self.relative_to_rest:
+            delta = potential_V - resting_potential_V
+            return self.cathodic_V <= delta <= self.anodic_V
+        return self.cathodic_V <= potential_V <= self.anodic_V
 
     def describe(self) -> str:
         """Human-readable window with provenance flag."""
@@ -931,10 +934,15 @@ INHERIT = _Inherit()
 
 def is_in_vivo_measured(material: Material) -> bool:
     """Whether ``material.cic`` was itself measured in vivo (no saline derating needed)."""
-    medium_norm = material.cic.medium.strip().lower().replace("_", " ")
-    return medium_norm == "in vivo" or (
-        "in vivo" in medium_norm and "not in vivo" not in medium_norm
-    )
+    medium_norm = re.sub(r"[-_\s]+", " ", material.cic.medium.strip().lower())
+    if not medium_norm:
+        return False
+    if any(
+        tok in medium_norm
+        for tok in ("not in vivo", "non in vivo", "saline", "in vitro", "pbs", "buffer")
+    ):
+        return False
+    return bool(re.search(r"\bin vivo\b", medium_norm))
 
 
 def with_measured_cic(

@@ -135,6 +135,7 @@ from .charge import charge_density_uC_cm2
 from .water_window import (
     drift_headroom_V,
     effective_capacitance_uF_cm2,
+    in_vivo_derating_is_provisional,
     polarisation_V,
     validate_resting_potential_V,
 )
@@ -380,6 +381,8 @@ class ComplianceResult:
     """``max(0, r_a - 1)``: the share of the leading charge the return phase carries past rest."""
     capacitance_provisional: bool = False
     """Whether C_eff came from an unverified charge-injection limit (ledgers 19, 60)."""
+    derating_provisional: bool = False
+    """Whether a derived in-vivo C_eff extrapolated below the derating's shortest width."""
     offset_pulses: float = 0.0
     """``N - 1``: the pulses before the last one, each leaving its residue (ledger 140).
 
@@ -958,6 +961,18 @@ def evaluate(
                 counter_mat is not None
                 and counter_mat.water_window is not None
                 and not counter_mat.cic.verified
+            )
+        ),
+        derating_provisional=(
+            (
+                not measured_capacitance
+                and in_vivo_derating_is_provisional(mat, medium, protocol.pulse_width_us)
+            )
+            or (
+                counter_mat is not None
+                and in_vivo_derating_is_provisional(
+                    counter_mat, medium, protocol.pulse_width_us
+                )
             )
         ),
         offset_pulses=offset_pulses,

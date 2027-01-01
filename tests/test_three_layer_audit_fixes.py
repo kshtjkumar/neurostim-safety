@@ -11,6 +11,7 @@ import json
 import math
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 from typing import Any, cast
 
@@ -48,7 +49,7 @@ from neurostim.io import (
     report_to_json,
 )
 from neurostim.io.report import _settings_rows
-from neurostim.materials import MeasuredRange, WaterWindow
+from neurostim.materials import Material, MeasuredRange, WaterWindow, is_in_vivo_measured
 from neurostim.models import strength_duration as sd
 from neurostim.safety import charge as charge_mod
 from neurostim.safety import compliance as compliance_mod
@@ -770,5 +771,395 @@ class TestLayer3VerificationAndGates:
         )
         assert t_mono == pytest.approx(3.0 / 10.0)
         assert t_mono == pytest.approx(t_partial)
+
+
+class TestThreeLayerReviewHardening:
+    """Adversarial review fixes for 3-layer audit edge cases and physical consistency."""
+
+    def test_relative_to_rest_window_is_exact_at_large_resting_potential_and_over_recovery(
+        self,
+    ) -> None:
+        """SS316LVM relative_to_rest avoids float cancellation at huge resting_potential_V."""
+        elec = DiscElectrode(500.0, "SS316LVM")
+        proto_huge = StimProtocol(1e6, 200.0, 50.0, 1.0)
+        c0 = SafetyCalculator(elec, proto_huge, resting_potential_V=0.0)
+        c_big = SafetyCalculator(elec, proto_huge, resting_potential_V=1e20)
+        a0 = c0.assess()
+        a_big = c_big.assess()
+        assert not a_big.water_window.passes
+        assert a_big.water_window.headroom_V == pytest.approx(
+            a0.water_window.headroom_V, rel=1e-12
+        )
+        ww0 = next(c for c in a0.checks if c.name == "Water window")
+        ww_big = next(c for c in a_big.checks if c.name == "Water window")
+        assert ww_big.status.value == "FAIL"
+        assert ww_big.ceiling_uA == pytest.approx(ww0.ceiling_uA, rel=1e-12)
+        assert ww_big.ceiling_uA == pytest.approx(
+            fail_ceiling_uA(c_big, names=frozenset({"Water window"})), rel=1e-9
+        )
+
+        # Over-recovery (r_a > 1) on relative_to_rest matches oracle for both polarities.
+        for anodic in (False, True):
+            p_over = StimProtocol(
+                500.0,
+                200.0,
+                1.0,
+                0.001,
+                waveform="biphasic",
+                anodic_first=anodic,
+                charge_recovery_ratio=3.0,
+            )
+            calc_o = SafetyCalculator(elec, p_over, resting_potential_V=1e20)
+            a_o = calc_o.assess()
+            ww_o = next(c for c in a_o.checks if c.name == "Water window")
+            assert not a_o.water_window.passes
+            assert ww_o.status.value == "FAIL"
+            assert ww_o.ceiling_uA == pytest.approx(
+                fail_ceiling_uA(calc_o, names=frozenset({"Water window"})), rel=1e-9
+            )
+            # Passing case with return_peak_potential_V present
+            p_safe = StimProtocol(
+                50.0,
+                200.0,
+                1.0,
+                0.001,
+                waveform="biphasic",
+                anodic_first=anodic,
+                charge_recovery_ratio=1.5,
+            )
+            a_s = SafetyCalculator(elec, p_safe, resting_potential_V=1e20).assess()
+            assert a_s.water_window.passes
+            assert a_s.water_window.headroom_V > 0.0
+
+        # WaterWindow.contains_at handles relative_to_rest without shifting bounds twice.
+        ss = get_material("SS316LVM")
+        assert ss.water_window is not None
+        assert ss.water_window.contains_at(-1.4, -0.3)
+        assert not ss.water_window.contains_at(-1.6, -0.3)
+
+        # Custom relative_to_rest material ignores bias in effective_capacitance_uF_cm2.
+        rel_mat = Material(
+            key="RelCustom",
+            name="Relative Custom",
+            mechanism="capacitive",
+            cic=MeasuredRange(
+                0.02, 0.04, "mC/cm2", "user_measurement", verified=False, cathodic_bias_V=0.6
+            ),
+            water_window=WaterWindow(
+                -1.2, 1.2, reference="riedy_walter1996", relative_to_rest=True
+            ),
+        )
+        assert ww.effective_capacitance_uF_cm2(rel_mat, anodic_first=False) == pytest.approx(
+            40.0 / 1.2, rel=1e-12
+        )
+        assert ww.effective_capacitance_uF_cm2(rel_mat, anodic_first=True) == pytest.approx(
+            40.0 / 1.2, rel=1e-12
+        )
+
+    def test_sirof_anodic_capacitance_does_not_exceed_measured_cathodic_capacitance(
+        self,
+    ) -> None:
+        """SIROF anodic C_eff matches its measured 1.2 V cathodic swing (4166.7 uF/cm^2)."""
+        assert ww.effective_capacitance_uF_cm2("SIROF", anodic_first=True) == pytest.approx(
+            5000.0 / 1.2, rel=1e-12
+        )
+        assert ww.max_charge_density_in_window_uC_cm2(
+            "SIROF", anodic_first=True, resting_potential_V=0.0
+        ) == pytest.approx(0.8 * 5000.0 / 1.2, rel=1e-12)
+        # Symmetric case: unsplit anodically-biased material (anodic_bias_V < 0) caps cathodic C_eff.
+        anod_biased = Material(
+            key="AnodBiased",
+            name="Anodic Biased",
+            mechanism="faradaic",
+            cic=MeasuredRange(
+                1.0, 5.0, "mC/cm2", "user_measurement", verified=False, anodic_bias_V=-0.4
+            ),
+            water_window=WaterWindow(-0.6, 0.8, reference="cogan2008"),
+        )
+        assert ww.effective_capacitance_uF_cm2(anod_biased, anodic_first=True) == pytest.approx(
+            5000.0 / 1.2, rel=1e-12
+        )
+        assert ww.effective_capacitance_uF_cm2(anod_biased, anodic_first=False) == pytest.approx(
+            5000.0 / 1.2, rel=1e-12
+        )
+
+    def test_in_vivo_derating_provisional_propagates_to_water_window_and_compliance(
+        self,
+    ) -> None:
+        """Extrapolated in-vivo derating (< 100 us) marks Water window & Compliance provisional."""
+        elec = DiscElectrode(500.0, "Pt")
+        proto_50 = StimProtocol(50.0, 50.0, 130.0, 1.0)
+        calc = SafetyCalculator(
+            elec,
+            proto_50,
+            medium="in_vivo",
+            resting_potential_V=-0.5,
+            measured_impedance_ohm=500.0,
+            compliance_V=1.0,
+        )
+        a = calc.assess()
+        ww_chk = next(c for c in a.checks if c.name == "Water window")
+        comp_chk = next(c for c in a.checks if c.name == "Compliance voltage")
+        assert a.water_window.derating_provisional
+        assert a.compliance.derating_provisional
+        assert ww_chk.provisional
+        assert comp_chk.provisional
+        assert a.limiting_mechanism == "Water window"
+        assert a.limit_is_provisional
+
+        # Explicit user capacitance removes active derating_provisional.
+        a_meas = SafetyCalculator(
+            elec,
+            proto_50,
+            medium="in_vivo",
+            resting_potential_V=-0.5,
+            measured_impedance_ohm=500.0,
+            compliance_V=1.0,
+            capacitance_uF_cm2=200.0,
+        ).assess()
+        assert not a_meas.water_window.derating_provisional
+        assert not a_meas.compliance.derating_provisional
+        assert not next(c for c in a_meas.checks if c.name == "Water window").provisional
+        assert not next(c for c in a_meas.checks if c.name == "Compliance voltage").provisional
+
+        # Counter Pt electrode at 50 us in vivo marks Compliance provisional.
+        a_cnt = SafetyCalculator(
+            DiscElectrode(500.0, "TiN"),
+            proto_50,
+            medium="in_vivo",
+            counter_electrode=DiscElectrode(500.0, "Pt"),
+            counter_separation_um=2000.0,
+            compliance_V=5.0,
+        ).assess()
+        assert a_cnt.compliance.derating_provisional
+        assert next(c for c in a_cnt.checks if c.name == "Compliance voltage").provisional
+
+    def test_b3_phys_m4_counter_over_recovery_json_and_audit_roundtrip(self) -> None:
+        """Combined B3 + phys-M4 + counter + r_a > 1 matches oracle and audit.reproduces."""
+        m_iv = with_measured_cic(
+            get_material("Pt"), 20.0, medium="in_vivo", pulse_width_us=200.0
+        )
+        e_act = DiscElectrode(500.0, cast(Any, m_iv))
+        e_cnt = DiscElectrode(600.0, cast(Any, m_iv))
+        p_over = StimProtocol(
+            30.0, 200.0, 50.0, 1.0, waveform="biphasic", charge_recovery_ratio=1.2
+        )
+        calc = SafetyCalculator(
+            e_act,
+            p_over,
+            medium="in_vivo",
+            resting_potential_V=-0.3,
+            counter_electrode=e_cnt,
+            counter_separation_um=2000.0,
+            compliance_V=10.0,
+        )
+        a = calc.assess()
+        assert a.limiting_current_uA == pytest.approx(
+            fail_ceiling_uA(calc, names=ORACLE_LIMIT_BEARING), rel=1e-9
+        )
+        payload = json.loads(report_to_json(calc))
+        rebuilt = SafetyCalculator(
+            electrode_from_dict(payload["electrode"]),
+            p_over,
+            medium="in_vivo",
+            resting_potential_V=-0.3,
+            counter_electrode=electrode_from_dict(payload["settings"]["counter_electrode"]),
+            counter_separation_um=2000.0,
+            compliance_V=10.0,
+        )
+        rec = audit.record(calc)
+        ok, diffs = audit.reproduces(audit.load(rec.to_json()), rebuilt)
+        assert ok and diffs == []
+
+    def test_is_in_vivo_measured_and_regime_check_prose(self) -> None:
+        """is_in_vivo_measured handles hyphens and saline notes; _regime_check matches disc area."""
+        for text, expected in (
+            ("in_vivo", True),
+            ("in vivo", True),
+            ("in-vivo", True),
+            ("In-Vivo (cat cortex)", True),
+            ("", False),
+            ("saline (not in vivo)", False),
+            ("saline; lower in vivo", False),
+            ("in vitro PBS", False),
+        ):
+            mat = Material(
+                key="Pt",
+                name="Pt",
+                mechanism="faradaic",
+                cic=MeasuredRange(
+                    0.05, 0.15, "mC/cm2", "user_measurement", verified=False, medium=text
+                ),
+            )
+            assert is_in_vivo_measured(mat) is expected, text
+
+        a199 = SafetyCalculator(
+            DiscElectrode(199.0, "Pt"), StimProtocol(10.0, 200.0, 50.0, 1.0)
+        ).assess()
+        rc199 = next(c for c in a199.checks if c.name == "Microelectrode charge/phase")
+        assert "0.000314 cm^2" in rc199.detail and "3e-04 cm^2" not in rc199.detail
+
+        a250 = SafetyCalculator(
+            DiscElectrode(250.0, "Pt"), StimProtocol(10.0, 200.0, 50.0, 1.0)
+        ).assess()
+        rc250 = next(c for c in a250.checks if c.name == "Microelectrode charge/phase")
+        assert "0.000314 to 0.000707 cm^2" in rc250.detail
+
+    def test_transient_noisy_zero_r_access_clamps_and_rejects_bool_arrays(self) -> None:
+        """Noisy R_access=0 clamps small opposite-sign onset fluctuation; bool arrays refused."""
+        t = np.arange(-20.0, 200.5, 0.5)
+        rest = 0.2
+        v = np.where(t <= 0.0, rest, rest + (-100e-6) * (t * 1e-6) / (40e-6 * 1e-3))
+        v_noisy = v.copy()
+        v_noisy[(t > 0.0) & (t <= 4.0)] += 0.01  # +4.4 mV mean opposite-sign (< 2 % of 0.5 V)
+        res = transient.analyse(t, v_noisy, current_uA=-100.0, pulse_width_us=200.0, area_cm2=1e-3)
+        assert res.access_voltage_V == 0.0
+        assert res.max_polarisation_V == pytest.approx(0.5, rel=1e-3)
+
+        with pytest.raises(TypeError, match="bool"):
+            transient.analyse(
+                np.array([False, True, True, True]),
+                np.array([0.0, 0.1, 0.2, 0.3]),
+                current_uA=100.0,
+                pulse_width_us=200.0,
+                area_cm2=1e-3,
+            )
+
+    def test_fem_partial_nan_interpolation_extra_columns_and_npz_bool_current(
+        self, tmp_path: Path
+    ) -> None:
+        """FEMField interpolates valid rows; extra non-empty columns and bool .npz refused."""
+        pts_bad_pos = np.array(
+            [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0], [np.nan, 0.0, 0.0]]
+        )
+        vals = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+        out1 = FEMField(pts_bad_pos, vals).interpolate_V(np.array([[2.0, 2.0, 2.0]]))
+        assert np.allclose(out1, [2.2])
+
+        pts_bad_v = np.array(
+            [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0], [5.0, 5.0, 5.0]]
+        )
+        vals_bad_v = np.array([1.0, 2.0, 3.0, 4.0, np.nan])
+        out2 = FEMField(pts_bad_v, vals_bad_v).interpolate_V(np.array([[2.0, 2.0, 2.0]]))
+        assert np.allclose(out2, [2.2])
+
+        extra_csv = tmp_path / "extra.csv"
+        extra_csv.write_text(
+            "x,y,z,V\n0,0,0,1.0,999\n10,0,0,2.0,999\n0,10,0,3.0,999\n0,0,10,4.0,999\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="extra non-empty"):
+            load_field(extra_csv)
+
+        extra_ws = tmp_path / "extra.txt"
+        extra_ws.write_text(
+            "% x y z V\n0 0 0 1.0 999\n10 0 0 2.0 999\n0 10 0 3.0 999\n0 0 10 4.0 999\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="extra value"):
+            load_field(extra_ws)
+
+        # Trailing empty comma loads with zero ParserWarning.
+        trailing = tmp_path / "trailing_clean.csv"
+        trailing.write_text(
+            "x,y,z,V\n0,0,0,1.0,\n10,0,0,2.0,\n0,10,0,3.0,\n0,0,10,4.0,\n",
+            encoding="utf-8",
+        )
+        with warnings.catch_warnings(record=True) as wrec:
+            warnings.simplefilter("always")
+            assert load_field(trailing).n_points == 4
+            assert len(wrec) == 0
+
+        bool_npz = tmp_path / "bool_cur.npz"
+        np.savez(
+            bool_npz,
+            points_um=pts_bad_pos[:4],
+            potential_V=vals[:4],
+            current_uA=np.array([True]),
+        )
+        with pytest.raises(TypeError, match="bool"):
+            load_field(bool_npz)
+
+        batch_extra = tmp_path / "batch_extra.csv"
+        batch_extra.write_text(
+            "shape,diameter_um,material,current_uA,pulse_width_us,frequency_hz,train_duration_s\n"
+            "disc,500,Pt,50,200,130,1,EXTRA\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="extra non-empty"):
+            read_batch_csv(batch_extra)
+
+    def test_material_from_dict_interval_sd_plots_and_script_edge_cases(self) -> None:
+        """Hardened _material_from_dict, Interval.from_mean_sd, SD SVD, plots, and scripts."""
+        with pytest.raises(ValueError, match="aliases"):
+            electrode_from_dict(
+                {
+                    "shape": "disc",
+                    "diameter_um": 500.0,
+                    "material": {
+                        "key": "Pt",
+                        "name": "Pt",
+                        "mechanism": "faradaic",
+                        "cic": {
+                            "low": 0.1,
+                            "high": 0.2,
+                            "units": "mC/cm2",
+                            "reference": "user_measurement",
+                        },
+                        "aliases": None,
+                    },
+                }
+            )
+        with pytest.raises(ValueError, match="Missing required MeasuredRange"):
+            electrode_from_dict(
+                {
+                    "shape": "disc",
+                    "diameter_um": 500.0,
+                    "material": {
+                        "key": "Pt",
+                        "name": "Pt",
+                        "mechanism": "faradaic",
+                        "cic": {},
+                    },
+                }
+            )
+
+        # Interval.from_mean_sd with infinite mean and large sd/k never produces NaN.
+        assert Interval.from_mean_sd(math.inf, 1e308, 10.0) == Interval(math.inf, math.inf)
+        assert Interval.from_mean_sd(-math.inf, 1e308, 10.0) == Interval(-math.inf, -math.inf)
+        with pytest.raises(ValueError, match="NaN"):
+            Interval.from_mean_sd(math.nan, 1.0, 1.0)
+
+        # _unidentifiable_note handles both underflow (x < 1e-12) and huge x without NaN/warnings.
+        with warnings.catch_warnings(record=True) as wrec:
+            warnings.simplefilter("always")
+            assert "far below" in sd._unidentifiable_note(
+                np.array([1e-20, 2e-20, 4e-20]), 1.0, 1e308
+            )
+            assert "far above" in sd._unidentifiable_note(
+                np.array([10.0, 20.0, 40.0]), 1.0, 1e-305
+            )
+            assert len(wrec) == 0
+
+        # shannon_safe_operating_area refuses non-sequence charge_range_uC and bool k_values.
+        before = set(plt.get_fignums())
+        with pytest.raises(ValueError, match="charge_range_uC"):
+            plots.shannon_safe_operating_area(charge_range_uC=cast(Any, 5))
+        with pytest.raises(TypeError, match="bool"):
+            plots.shannon_safe_operating_area(k_values=cast(Any, [True]))
+        assert set(plt.get_fignums()) == before
+
+        # verify_transcriptions blocks .37, padded whitespace, and empty candidate.
+        vt = _load_script("verify_transcriptions")
+        assert not vt.check(vt.Claim("37", "k", "x"), "value is .37 mV")
+        assert not vt.check(vt.Claim(" 50 ", "k", "x"), "value is 150 Hz")
+        assert not vt.check(vt.Claim("", "k", "x"), "anything")
+
+        # ledger_check extracts hashes from annotated and semicolon-separated Commit cells.
+        lc = _load_script("ledger_check")
+        assert lc.commit_hashes("deadbee, pending") == ["deadbee"]
+        assert lc.commit_hashes("deadbee (partial)") == ["deadbee"]
+        assert lc.commit_hashes("deadbee; cafef00") == ["deadbee", "cafef00"]
+
 
 

@@ -528,8 +528,16 @@ def _unidentifiable_note(w: np.ndarray, rheobase: float, tau: float) -> str:
     chronaxie, ``I ~ R * tau / W`` pins only the product ``R * tau`` (threshold charge)
     and the two Jacobian columns become collinear.
     """
-    x = w / tau
-    col2 = np.where(x > 700.0, 0.0, -x * np.exp(-x) / (-np.expm1(-x)))
+    x = np.asarray(w, dtype=float) / tau
+    col2 = np.empty_like(x, dtype=float)
+    huge = x > 700.0
+    tiny = x < 1e-12
+    mid = ~(huge | tiny)
+    col2[huge] = 0.0
+    col2[tiny] = -1.0
+    if np.any(mid):
+        xm = x[mid]
+        col2[mid] = -xm * np.exp(-xm) / (-np.expm1(-xm))
     # Relative sensitivities d ln I / d ln R and d ln I / d ln tau, one row per width.
     jac = np.column_stack([np.ones_like(w), col2])
     s = np.linalg.svd(jac, compute_uv=False)

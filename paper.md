@@ -79,7 +79,7 @@ repository (`CODE_MISTAKES_LOG.md`, `docs/audit/`). The test suite checks:
   verdicts;
 - models against closed forms and independent finite-difference solutions.
 
-Continuous integration gates branch-point coverage (85.65 %), type checking of the
+Continuous integration gates branch-point coverage (85.93 %), type checking of the
 package and its tests, a provenance audit, and a byte-for-byte check of the README's
 generated transcript. A mutation harness kills all 26 named mutants recovered from the
 audit, and 85.6 % of 160 generated mutants on a seed registered before it was run.

@@ -225,12 +225,16 @@ def _pattern_for(candidate: str) -> str:
     Splitting before escaping avoids leaving literal backslashes before ``\\s*`` (which
     prevented space-stripped forms like ``50Hz`` or ``0.5cm2`` from matching). Leading
     and trailing digit lookarounds prevent bare numbers from matching inside larger
-    numbers (e.g. ``2`` in ``2006``, ``800`` in ``1800``, or ``0.37`` in ``10.375``).
+    numbers or decimals (e.g. ``2`` in ``2006``, ``800`` in ``1800``, ``37`` in ``.37``,
+    or ``0.37`` in ``10.375``).
     """
-    parts = candidate.split()
+    stripped = candidate.strip()
+    if not stripped:
+        return r"(?!)"
+    parts = stripped.split()
     body = r"\s*".join(re.escape(part) for part in parts)
-    prefix = r"(?<!\d)(?<!\d\.)" if candidate and candidate[0].isdigit() else ""
-    suffix = r"(?!\d)(?!\.\d)" if candidate and candidate[-1].isdigit() else ""
+    prefix = r"(?<!\d)(?<!\.)" if stripped[0].isdigit() else ""
+    suffix = r"(?!\d)(?!\.\d)" if stripped[-1].isdigit() else ""
     return f"{prefix}{body}{suffix}"
 
 

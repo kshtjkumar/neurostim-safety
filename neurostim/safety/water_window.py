@@ -121,15 +121,57 @@ def effective_capacitance_uF_cm2(
     # Use the potential swing from the measurement bias to the window edge the leading
     # phase actually swings toward. An anodic-first pulse drives the electrode positive
     # and is bounded by the anodic limit; a cathodic-first pulse by the cathodic one.
-    # For SIROF's +0.6 V interpulse bias (cathodic_bias_V = 0.6), the cathodic swing to
-    # -0.6 V is 1.2 V rather than 0.6 V, avoiding double-counting the bias.
-    if anodic_first:
+    # For a relative-to-rest window (SS316LVM +/-1.2 V), the polarisation excursion is
+    # fixed relative to rest regardless of bias. For an unsplit biased measurement such
+    # as SIROF's 5 mC/cm^2 measured cathodally from +0.6 V bias (1.2 V swing to -0.6 V),
+    # the opposite polarity has no separate measurement and must not divide that biased
+    # limit by its smaller unbiased half-window (0.8 V) to fabricate a higher C_eff.
+    if mat.water_window.relative_to_rest:
+        available_V = (
+            mat.water_window.anodic_V if anodic_first else -mat.water_window.cathodic_V
+        )
+    elif anodic_first:
         available_V = mat.water_window.anodic_V - mat.cic.anodic_bias_V
+        if (
+            mat.cic.anodic_first_range is None
+            and mat.cic.cathodic_first_range is None
+            and mat.cic.anodic_bias_V == 0.0
+            and mat.cic.cathodic_bias_V > 0.0
+        ):
+            available_V = max(
+                available_V, mat.cic.cathodic_bias_V - mat.water_window.cathodic_V
+            )
     else:
         available_V = mat.cic.cathodic_bias_V - mat.water_window.cathodic_V
+        if (
+            mat.cic.anodic_first_range is None
+            and mat.cic.cathodic_first_range is None
+            and mat.cic.cathodic_bias_V == 0.0
+            and mat.cic.anodic_bias_V < 0.0
+        ):
+            available_V = max(
+                available_V, mat.water_window.anodic_V - mat.cic.anodic_bias_V
+            )
     if available_V <= 0:  # pragma: no cover - windows always straddle zero here
         return DOUBLE_LAYER_CAPACITANCE_uF_cm2
     return limit / available_V
+
+
+def in_vivo_derating_is_provisional(
+    material: Material | str, medium: str, pulse_width_us: float | None
+) -> bool:
+    """Whether an in-vivo derived ``C_eff`` extrapolates below the derating's measured width."""
+    if medium != "in_vivo" or pulse_width_us is None:
+        return False
+    mat = material if isinstance(material, Material) else get_material(material)
+    if mat.water_window is None or is_in_vivo_measured(mat):
+        return False
+    reported = cogan2016.derating_for(mat.key)
+    return (
+        reported is not None
+        and reported.shortest_measured_pulse_width_us is not None
+        and pulse_width_us < reported.shortest_measured_pulse_width_us
+    )
 
 
 def interface_model_note(
@@ -423,6 +465,8 @@ class WaterWindowResult:
     """Single-pulse opposite-polarity peak potential when ``r_a > 1``; ``None`` otherwise."""
     return_capacitance_uF_cm2: float = 0.0
     """Opposite-polarity interfacial capacitance for single-pulse over-recovery; 0.0 if unused."""
+    derating_provisional: bool = False
+    """Whether a derived in-vivo ``C_eff`` extrapolated below the derating's shortest width."""
 
     @property
     def evaluated(self) -> bool:
@@ -438,10 +482,27 @@ class WaterWindowResult:
         """
         if self.window is None:
             return True
-        if not self.window.contains_at(self.peak_potential_V, self.resting_potential_V):
+        if self.window.relative_to_rest:
+            lead_limit = (
+                self.window.anodic_V
+                if self.polarity == "anodic"
+                else -self.window.cathodic_V
+            )
+            if self.excursion_V > lead_limit:
+                return False
+            if self.return_peak_potential_V is not None:
+                ret_limit = (
+                    -self.window.cathodic_V
+                    if self.polarity == "anodic"
+                    else self.window.anodic_V
+                )
+                if self.return_excursion_V > ret_limit:
+                    return False
+            return True
+        if not self.window.contains(self.peak_potential_V):
             return False
-        return self.return_peak_potential_V is None or self.window.contains_at(
-            self.return_peak_potential_V, self.resting_potential_V
+        return self.return_peak_potential_V is None or self.window.contains(
+            self.return_peak_potential_V
         )
 
     @property
@@ -449,17 +510,31 @@ class WaterWindowResult:
         """Volts remaining before the relevant window boundary is reached."""
         if self.window is None:
             return math.inf
-        low_V, high_V = self.window.effective_bounds(self.resting_potential_V)
+        if self.window.relative_to_rest:
+            lead_limit = (
+                self.window.anodic_V
+                if self.polarity == "anodic"
+                else -self.window.cathodic_V
+            )
+            leading = lead_limit - self.excursion_V
+            if self.return_peak_potential_V is None:
+                return leading
+            ret_limit = (
+                -self.window.cathodic_V
+                if self.polarity == "anodic"
+                else self.window.anodic_V
+            )
+            return min(leading, ret_limit - self.return_excursion_V)
         if self.polarity == "anodic":
-            leading = high_V - self.peak_potential_V
+            leading = self.window.anodic_V - self.peak_potential_V
         else:
-            leading = self.peak_potential_V - low_V
+            leading = self.peak_potential_V - self.window.cathodic_V
         if self.return_peak_potential_V is None:
             return leading
         if self.polarity == "anodic":
-            returning = self.return_peak_potential_V - low_V
+            returning = self.return_peak_potential_V - self.window.cathodic_V
         else:
-            returning = high_V - self.return_peak_potential_V
+            returning = self.window.anodic_V - self.return_peak_potential_V
         return min(leading, returning)
 
     def describe(self) -> str:
@@ -521,6 +596,7 @@ def evaluate(
     capacitance_uF_cm2: float | None = None,
     anodic_first_for_capacitance: bool | None = None,
     medium: str = "saline",
+    pulse_width_us: float | None = None,
     net_dc_current_uA: float | None = None,
     area_cm2: float | None = None,
     train_duration_s: float | None = None,
@@ -689,6 +765,10 @@ def evaluate(
         return_excursion_V=return_excursion,
         return_peak_potential_V=return_peak,
         return_capacitance_uF_cm2=return_capacitance,
+        derating_provisional=(
+            (not measured)
+            and in_vivo_derating_is_provisional(mat, medium, pulse_width_us)
+        ),
     )
 
 

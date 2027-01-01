@@ -23,8 +23,10 @@ click away and cannot be misread.
 
 from __future__ import annotations
 
+import csv
 import math
 import re
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -124,6 +126,52 @@ def _reject_duplicate_alias_columns(
             )
 
 
+def _check_no_extra_nonempty_columns(
+    path: Path,
+    sep: str,
+    expected_cols: int,
+    *,
+    skip_lines: int,
+    comment: str | None,
+    encoding: str,
+) -> None:
+    """Reject body rows carrying extra non-empty columns beyond the header.
+
+    A trailing delimiter (empty trailing field) is accepted cleanly with
+    ``index_col=False``, whereas non-empty extra columns indicate a malformed row or
+    wrong delimiter and must not be silently dropped.
+    """
+    with path.open("r", encoding=encoding, errors="replace", newline="") as handle:
+        for _ in range(skip_lines):
+            next(handle, None)
+        if len(sep) == 1:
+            for row in csv.reader(handle, delimiter=sep):
+                if not row or all(not cell.strip() for cell in row):
+                    continue
+                if comment and row[0].lstrip().startswith(comment):
+                    continue
+                if len(row) > expected_cols and any(
+                    cell.strip() for cell in row[expected_cols:]
+                ):
+                    raise ValueError(
+                        f"{path.name} has a row with {len(row)} columns against "
+                        f"the header's {expected_cols} (extra non-empty value(s): "
+                        f"{row[expected_cols:]!r})"
+                    )
+        elif sep == r"\s+":
+            for raw in handle:
+                stripped = raw.strip()
+                if not stripped or (comment and stripped.startswith(comment)):
+                    continue
+                parts = stripped.split()
+                if len(parts) > expected_cols:
+                    raise ValueError(
+                        f"{path.name} has a row with {len(parts)} columns against "
+                        f"the header's {expected_cols} (extra value(s): "
+                        f"{parts[expected_cols:]!r})"
+                    )
+
+
 def _read_delimited_field(
     path: Path, sep: str | None, read_kwargs: dict
 ) -> pd.DataFrame:
@@ -131,6 +179,7 @@ def _read_delimited_field(
     csv_kwargs = dict(read_kwargs)
     csv_kwargs.setdefault("encoding", "utf-8-sig")
     csv_kwargs.setdefault("index_col", False)
+    encoding = str(csv_kwargs["encoding"])
     if any(k in read_kwargs for k in ("comment", "names", "header")):
         effective_sep = _infer_sep(path, None) if sep is None else sep
         return pd.read_csv(path, sep=effective_sep, **csv_kwargs)
@@ -166,22 +215,41 @@ def _read_delimited_field(
         header_has_alias = any(c.lower() in all_aliases for c in header_cols)
         if not body_has_alias and header_has_alias:
             _reject_duplicate_alias_columns(header_cols, all_aliases)
-            return pd.read_csv(
+            _check_no_extra_nonempty_columns(
                 path,
-                sep=effective_sep,
-                skiprows=first_body_idx,
-                header=None,
-                names=header_cols,
+                effective_sep,
+                len(header_cols),
+                skip_lines=first_body_idx,
                 comment="%",
-                **csv_kwargs,
+                encoding=encoding,
             )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", pd.errors.ParserWarning)
+                return pd.read_csv(
+                    path,
+                    sep=effective_sep,
+                    skiprows=first_body_idx,
+                    header=None,
+                    names=header_cols,
+                    comment="%",
+                    **csv_kwargs,
+                )
 
-    if first_body_line is not None:
-        _reject_duplicate_alias_columns(
-            _split_header_line(first_body_line, effective_sep), all_aliases
+    if first_body_line is not None and first_body_idx is not None:
+        header_cols = _split_header_line(first_body_line, effective_sep)
+        _reject_duplicate_alias_columns(header_cols, all_aliases)
+        _check_no_extra_nonempty_columns(
+            path,
+            effective_sep,
+            len(header_cols),
+            skip_lines=first_body_idx + 1,
+            comment="%",
+            encoding=encoding,
         )
 
-    return pd.read_csv(path, sep=effective_sep, comment="%", **csv_kwargs)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", pd.errors.ParserWarning)
+        return pd.read_csv(path, sep=effective_sep, comment="%", **csv_kwargs)
 
 
 @dataclass
@@ -263,8 +331,11 @@ class FEMField:
         query = np.asarray(query_points_um, dtype=float)
         if query.ndim != 2 or query.shape[1] != 3:
             raise ValueError(f"query_points_um must have shape (n, 3), got {query.shape}")
+        valid = np.isfinite(self.points_um).all(axis=1) & np.isfinite(self.potential_V)
         try:
-            return griddata(self.points_um, self.potential_V, query, method=method)
+            return griddata(
+                self.points_um[valid], self.potential_V[valid], query, method=method
+            )
         except QhullError as exc:
             raise ValueError(
                 f"cannot perform 3-D {method!r} interpolation on degenerate or coplanar "
@@ -389,7 +460,11 @@ def load_field(
                         f"{p.name} 'current_uA' must be a single scalar, "
                         f"got shape {data['current_uA'].shape}"
                     )
-                saved = float(arr[0])
+                if np.issubdtype(arr.dtype, np.bool_):
+                    raise TypeError(
+                        f"{p.name} 'current_uA' must be a real number, not bool"
+                    )
+                saved = _coerce_float("current_uA", arr[0])
                 if math.isinf(saved) or saved == 0.0:
                     raise ValueError(
                         f"{p.name} contains invalid saved current_uA = {saved!r}"

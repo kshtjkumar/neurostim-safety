@@ -7,13 +7,14 @@ materials -- and you want one row of safety results per combination.
 
 from __future__ import annotations
 
+import csv
 import functools
 import json
 import math
 import numbers
 import warnings
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, is_dataclass
+from dataclasses import MISSING, asdict, fields, is_dataclass
 from pathlib import Path
 from typing import Any
 
@@ -150,6 +151,16 @@ def _material_from_dict(spec: Mapping[str, Any]) -> Material:
             raise ValueError(
                 f"Unknown {cls.__name__} field(s) {sorted(sub_unknown)}"
             )
+        sub_required = {
+            f.name
+            for f in fields(cls)
+            if f.default is MISSING and f.default_factory is MISSING
+        }
+        sub_missing = sub_required - set(raw)
+        if sub_missing:
+            raise ValueError(
+                f"Missing required {cls.__name__} field(s) {sorted(sub_missing)}"
+            )
         sub = dict(raw)
         if cls is MeasuredRange:
             for attr in ("anodic_first_range", "cathodic_first_range"):
@@ -173,7 +184,7 @@ def _material_from_dict(spec: Mapping[str, Any]) -> Material:
             ChronicThreshold, data["chronic_threshold"], "chronic_threshold"
         )
     for tuple_field in ("aliases", "dropped"):
-        if tuple_field in data and data[tuple_field] is not None:
+        if tuple_field in data:
             raw_seq = data[tuple_field]
             if isinstance(raw_seq, str) or not isinstance(raw_seq, list | tuple):
                 raise ValueError(
@@ -484,11 +495,28 @@ def read_batch_csv(path: str | Path, **kwargs: Any) -> pd.DataFrame:
     file used to come back as an empty frame, indistinguishable from a clean one
     (ledger 51).
     """
+    csv_path = Path(path)
     try:
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.reader(handle)
+            header = next(reader, None)
+            if header is not None:
+                n_cols = len(header)
+                for row_num, row in enumerate(reader, start=2):
+                    if not row or all(not cell.strip() for cell in row):
+                        continue
+                    if len(row) > n_cols and any(cell.strip() for cell in row[n_cols:]):
+                        raise ValueError(
+                            f"cannot read batch CSV {path}: row {row_num} has "
+                            f"{len(row)} columns against the header's {n_cols} "
+                            f"(extra non-empty value(s): {row[n_cols:]!r})"
+                        )
         # Keep empty cells as "" rather than float("nan") so blank optional columns
         # (including compliance_V) fall back to their defaults while explicit "nan"
         # cells still fail loudly (ledger 52, D13).
-        frame = pd.read_csv(path, keep_default_na=False, index_col=False)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", pd.errors.ParserWarning)
+            frame = pd.read_csv(csv_path, keep_default_na=False, index_col=False)
     except (UnicodeDecodeError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
         raise ValueError(f"cannot read batch CSV {path}: {type(exc).__name__}: {exc}") from exc
     if frame.empty:

@@ -313,12 +313,6 @@ JUDGEMENTS: tuple[tuple[str, str, str, str, str], ...] = (
      "NOT proven equivalent: the balance tolerance at exact equality; recovered/leading "
      "lands exactly on 1 +/- CHARGE_BALANCE_REL_TOLERANCE for no protocol the suite "
      "builds"),
-    ("neurostim/uncertainty.py", "return cls(mean - k * sd, mean + k * sd)", "+", "-",
-     "NOT proven equivalent: equivalent unless k * sd overflows float (e.g. mean=inf, "
-     "k=1e200, sd=1e200), unreachable from safety paths (ledger 199)"),
-    ("neurostim/uncertainty.py", "return cls(mean - k * sd, mean + k * sd)", "-", "+",
-     "NOT proven equivalent: equivalent unless k * sd overflows float (e.g. mean=inf, "
-     "k=1e200, sd=1e200), unreachable from safety paths (ledger 199)"),
     # Survivors of seed 20260930 (Phase 8, the results of record).
     ("neurostim/models/strength_duration.py",
      "self.chronaxie_ci95_us is None or self.rheobase_se_uA", "or", "and",

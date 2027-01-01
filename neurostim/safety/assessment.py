@@ -1058,17 +1058,26 @@ def _water_window_search(
             charge_uC(current_uA, protocol.pulse_width_us), area_cm2
         )
         excursion = ww_mod.polarisation_V(density, result.capacitance_uF_cm2)
-        if not window.contains_at(
-            result.resting_potential_V + sign * excursion, result.resting_potential_V
-        ):
-            return False
-        if has_return_overshoot:
-            ret_excursion = ww_mod.polarisation_V(density * overshoot_frac, opp_cap)
-            if not window.contains_at(
-                result.resting_potential_V - sign * ret_excursion,
-                result.resting_potential_V,
-            ):
+        if window.relative_to_rest:
+            lead_limit = window.anodic_V if protocol.anodic_first else -window.cathodic_V
+            if excursion > lead_limit:
                 return False
+            if has_return_overshoot:
+                ret_excursion = ww_mod.polarisation_V(density * overshoot_frac, opp_cap)
+                ret_limit = (
+                    -window.cathodic_V if protocol.anodic_first else window.anodic_V
+                )
+                if ret_excursion > ret_limit:
+                    return False
+        else:
+            if not window.contains(result.resting_potential_V + sign * excursion):
+                return False
+            if has_return_overshoot:
+                ret_excursion = ww_mod.polarisation_V(density * overshoot_frac, opp_cap)
+                if not window.contains(
+                    result.resting_potential_V - sign * ret_excursion
+                ):
+                    return False
         # The second clause: what one pulse does, and then what the train does. An
         # unrecovered offset ramps the interface toward the edge whatever the peak
         # excursion is, and every per-pulse limit in this package was measured on a
@@ -1096,16 +1105,18 @@ def _water_window_search(
     # of the leading edge the interface travels |edge - rest|, which can sit in a coarser
     # binade than either edge -- 1.1 V from -0.2 V to TiN's +0.9 V -- and the plateau was
     # then declared at half the check's true resolution.
-    low_V, high_V = window.effective_bounds(result.resting_potential_V)
-    potential_ulp = math.ulp(
-        max(
-            abs(result.resting_potential_V),
-            abs(low_V),
-            abs(high_V),
-            abs(low_V - result.resting_potential_V),
-            abs(high_V - result.resting_potential_V),
+    if window.relative_to_rest:
+        potential_ulp = math.ulp(max(abs(window.cathodic_V), abs(window.anodic_V)))
+    else:
+        potential_ulp = math.ulp(
+            max(
+                abs(result.resting_potential_V),
+                abs(window.cathodic_V),
+                abs(window.anodic_V),
+                abs(window.cathodic_V - result.resting_potential_V),
+                abs(window.anodic_V - result.resting_potential_V),
+            )
         )
-    )
     lead_plateau_uA = (
         potential_ulp
         * result.capacitance_uF_cm2
@@ -1685,13 +1696,25 @@ def _water_window_check(
     if not result.passes:
         return_breach_worse = False
         if result.window is not None and result.return_peak_potential_V is not None:
-            low_V, high_V = result.window.effective_bounds(result.resting_potential_V)
-            if result.polarity == "anodic":
-                leading_headroom = high_V - result.peak_potential_V
-                returning_headroom = result.return_peak_potential_V - low_V
+            if result.window.relative_to_rest:
+                if result.polarity == "anodic":
+                    leading_headroom = result.window.anodic_V - result.excursion_V
+                    returning_headroom = (
+                        -result.window.cathodic_V - result.return_excursion_V
+                    )
+                else:
+                    leading_headroom = -result.window.cathodic_V - result.excursion_V
+                    returning_headroom = result.window.anodic_V - result.return_excursion_V
+            elif result.polarity == "anodic":
+                leading_headroom = result.window.anodic_V - result.peak_potential_V
+                returning_headroom = (
+                    result.return_peak_potential_V - result.window.cathodic_V
+                )
             else:
-                leading_headroom = result.peak_potential_V - low_V
-                returning_headroom = high_V - result.return_peak_potential_V
+                leading_headroom = result.peak_potential_V - result.window.cathodic_V
+                returning_headroom = (
+                    result.window.anodic_V - result.return_peak_potential_V
+                )
             return_breach_worse = returning_headroom < leading_headroom
         if return_breach_worse and result.return_peak_potential_V is not None:
             summary = (
@@ -1879,7 +1902,8 @@ def _regime_check(electrode: Electrode, protocol: StimProtocol) -> Check:
     if cogan2016.is_microelectrode(area):
         detail = (
             f"Geometric area {area:.3g} cm^2 is below the "
-            f"{cogan2016.MACRO_MICRO_BOUNDARY_AREA_CM2[0]:.0e} cm^2 macro/micro "
+            f"{cogan2016.MACRO_MICRO_BOUNDARY_DISC_AREA_CM2[0]:.3g} cm^2 "
+            f"({cogan2016.MACRO_MICRO_BOUNDARY_DIAMETER_UM[0]:g} um disc) macro/micro "
             f"boundary (Butterwick et al. 2007, via Cogan et al. 2016).\n"
             f"For microelectrodes the Shannon codependence does not apply: damaging "
             f"levels fall well below a k = 1.85 line while charge densities sit well "
@@ -1927,8 +1951,10 @@ def _regime_check(electrode: Electrode, protocol: StimProtocol) -> Check:
             ),
             detail=(
                 f"The boundary reported by Butterwick et al. (2007) spans "
-                f"{cogan2016.MACRO_MICRO_BOUNDARY_AREA_CM2[0]:.0e} to "
-                f"{cogan2016.MACRO_MICRO_BOUNDARY_AREA_CM2[1]:.0e} cm^2. Charge per "
+                f"{cogan2016.MACRO_MICRO_BOUNDARY_DISC_AREA_CM2[0]:.3g} to "
+                f"{cogan2016.MACRO_MICRO_BOUNDARY_DISC_AREA_CM2[1]:.3g} cm^2 "
+                f"({cogan2016.MACRO_MICRO_BOUNDARY_DIAMETER_UM[0]:g}-"
+                f"{cogan2016.MACRO_MICRO_BOUNDARY_DIAMETER_UM[1]:g} um disc). Charge per "
                 f"phase here is {charge_nC:.3g} nC against a {threshold:g} nC/ph "
                 f"microelectrode threshold; the Shannon result is also reported above."
             ),
@@ -2386,6 +2412,7 @@ class SafetyCalculator:
             capacitance_uF_cm2=self.capacitance_uF_cm2,
             anodic_first_for_capacitance=self.p.anodic_first,
             medium=self.medium,
+            pulse_width_us=self.p.pulse_width_us,
             # The three facts the DC-drift clause needs, and the only three: the offset,
             # the area it charges and how long it is applied for. Zero whenever Charge
             # balance calls the waveform balanced, so the two checks read one test and
@@ -2544,6 +2571,7 @@ class SafetyCalculator:
                 ww_result.window is not None and not ww_result.window.verified
             )
             or ww_result.capacitance_provisional
+            or ww_result.derating_provisional
             or drift_binds,
             # Always. Butterwick's threshold is chick membrane and retina, so the margin
             # is against a preparation that is not the one being stimulated. The check
@@ -2560,7 +2588,8 @@ class SafetyCalculator:
             # An estimated access resistance is the dominant term in the voltage budget, and
             # the polarisation rests on the same capacitance the water window uses.
             "Compliance voltage": not compliance_result.access_resistance_is_exact
-            or compliance_result.capacitance_provisional,
+            or compliance_result.capacitance_provisional
+            or compliance_result.derating_provisional,
             # The same caveats as the active electrode's limit.
             "Counter charge injection": counter_result is not None
             and (

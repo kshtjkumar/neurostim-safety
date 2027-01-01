@@ -67,11 +67,9 @@ _ENTRY_LABEL = re.compile(r"^(\d+)(?:[/(].*)?$")
 
 
 def commit_hashes(cell: str) -> list[str]:
-    """Commit hash(es) recorded in a Commit cell (single or comma-separated)."""
-    parts = [part.strip().strip("`") for part in cell.split(",") if part.strip()]
-    if parts and all(_HASH.match(part) for part in parts):
-        return parts
-    return []
+    """Commit hash(es) recorded in a Commit cell (single, multi-hash, or annotated)."""
+    tokens = [tok.strip("`") for tok in re.split(r"[,;\s()]+", cell) if tok.strip("`")]
+    return [tok for tok in tokens if _HASH.match(tok)]
 
 
 @dataclass(frozen=True)

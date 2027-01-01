@@ -136,7 +136,11 @@ def shannon_safe_operating_area(
     to the reference values when it is not one of them: it is the line the operating
     point's colour was decided against (ledger 55).
     """
-    if len(charge_range_uC) != 2:
+    if (
+        isinstance(charge_range_uC, str | bytes)
+        or not isinstance(charge_range_uC, Sequence)
+        or len(charge_range_uC) != 2
+    ):
         raise ValueError(
             f"charge_range_uC must be a (low, high) 2-tuple, got {charge_range_uC!r}"
         )
@@ -147,6 +151,11 @@ def shannon_safe_operating_area(
             f"charge_range_uC must be a finite (low, high) pair with 0 < low < high, "
             f"got {charge_range_uC!r}"
         )
+    validated_k: list[float] = []
+    for k_item in k_values:
+        k_f = _coerce_float("k_values element", k_item)
+        shannon_mod.validate_k(k_f)
+        validated_k.append(k_f)
 
     apply_style()
     if ax is None:
@@ -193,7 +202,7 @@ def shannon_safe_operating_area(
     solid = decided if decided is not None else shannon_mod.K_SHANNON
     # Every requested k is drawn, the greys cycling: zip against the three greys used to
     # drop a fourth and later k silently (ledger 62/L1).
-    lines = [(k, greys[i % len(greys)]) for i, k in enumerate(k_values)]
+    lines = [(k, greys[i % len(greys)]) for i, k in enumerate(validated_k)]
     if decided is not None and not any(math.isclose(k, decided) for k, _ in lines):
         lines.append((decided, PALETTE["ink"]))
     for k, colour in lines:

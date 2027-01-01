@@ -284,9 +284,30 @@ class TestWaterWindowConsistency:
         from neurostim.safety import water_window as ww
 
         material = get_material(key)
-        bias_V = (
-            material.cic.anodic_bias_V if anodic_first else material.cic.cathodic_bias_V
-        )
+        assert material.water_window is not None
+        if (
+            anodic_first
+            and material.cic.anodic_first_range is None
+            and material.cic.cathodic_first_range is None
+            and material.cic.anodic_bias_V == 0.0
+            and material.cic.cathodic_bias_V > 0.0
+        ):
+            # Unsplit cathodally-biased measurement (SIROF 5 mC/cm^2 over a 1.2 V swing
+            # from +0.6 V to -0.6 V): anodic C_eff matches the measured cathodic C_eff
+            # rather than dividing by the smaller 0.8 V unbiased anodic half-window.
+            assert ww.effective_capacitance_uF_cm2(
+                material, anodic_first=True
+            ) == pytest.approx(
+                ww.effective_capacitance_uF_cm2(material, anodic_first=False), rel=1e-12
+            )
+            cathodic_swing = material.cic.cathodic_bias_V - material.water_window.cathodic_V
+            bias_V = material.water_window.anodic_V - cathodic_swing
+        else:
+            bias_V = (
+                material.cic.anodic_bias_V
+                if anodic_first
+                else material.cic.cathodic_bias_V
+            )
         reached = ww.max_charge_density_in_window_uC_cm2(
             material, anodic_first=anodic_first, resting_potential_V=bias_V
         )

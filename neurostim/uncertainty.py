@@ -89,7 +89,9 @@ class Interval:
         # The bounds computed exactly and rounded outward, as the arithmetic is: two float
         # roundings could leave either end inside the true range (ledger 172).
         if not math.isfinite(mean):
-            return cls(mean - k * sd, mean + k * sd)
+            if math.isnan(mean):
+                raise ValueError(f"mean must not be NaN, got {mean!r}")
+            return cls(mean, mean)
         spread = Fraction(k) * Fraction(sd)
         return cls(
             _round_outward(Fraction(mean) - spread, down=True),

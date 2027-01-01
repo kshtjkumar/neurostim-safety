@@ -202,8 +202,12 @@ def analyse(
                 f"resting_potential_V must be finite, got {resting_potential_V!r}"
             )
 
-    t = np.asarray(time_us, dtype=float)
-    v = np.asarray(voltage_V, dtype=float)
+    t_raw = np.asarray(time_us)
+    v_raw = np.asarray(voltage_V)
+    if np.issubdtype(t_raw.dtype, np.bool_) or np.issubdtype(v_raw.dtype, np.bool_):
+        raise TypeError("time_us and voltage_V must contain real numbers, not bool")
+    t = np.asarray(t_raw, dtype=float)
+    v = np.asarray(v_raw, dtype=float)
     if t.ndim != 1 or v.ndim != 1:
         raise ValueError(
             f"time_us and voltage_V must be 1-D arrays, got shapes {t.shape} and {v.shape}"
@@ -232,10 +236,10 @@ def analyse(
             f"got {access_window_fraction!r}"
         )
 
+    pre = t < pulse_start_us
     if resting_potential_V is not None:
         resting = resting_potential_V
     else:
-        pre = t < pulse_start_us
         if not np.any(pre):
             raise ValueError(
                 "no pre-pulse samples (time_us < pulse_start_us) to determine "
@@ -276,11 +280,23 @@ def analyse(
     peak_potential = float(v[peak_mask][peak_index])
 
     if access_voltage != 0.0 and peak_excursion != 0.0 and access_voltage * peak_excursion < 0.0:
-        raise ValueError(
-            f"onset access voltage ({access_voltage:+.4g} V) and peak excursion "
-            f"({peak_excursion:+.4g} V) relative to resting_potential_V = {resting:+.4g} V "
-            f"have opposite signs; check resting_potential_V and pulse_start_us"
+        n_pre = int(np.count_nonzero(pre))
+        baseline_se = (
+            float(np.std(v[pre], ddof=1)) * math.sqrt(1.0 / n_pre + 1.0 / n_access)
+            if n_pre >= 2
+            else 0.0
         )
+        noise_tol = max(4.0 * baseline_se, 0.02 * abs(peak_excursion))
+        if abs(access_voltage) > noise_tol:
+            raise ValueError(
+                f"onset access voltage ({access_voltage:+.4g} V) and peak excursion "
+                f"({peak_excursion:+.4g} V) relative to resting_potential_V = {resting:+.4g} V "
+                f"have opposite signs; check resting_potential_V and pulse_start_us"
+            )
+        # Small opposite-sign fluctuation on a low/zero-R_access noisy trace: ohmic R >= 0
+        # cannot oppose the pulse polarity, so clamp V_a to 0 rather than crashing or
+        # inflating polarisation.
+        access_voltage = 0.0
     direction = 1.0 if peak_excursion >= 0.0 else -1.0
     polarisation = (peak_excursion - access_voltage) * direction
     interval = float(np.median(np.diff(t))) if t.size > 1 else math.nan
