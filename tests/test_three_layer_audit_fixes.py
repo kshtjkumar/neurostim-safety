@@ -1475,6 +1475,20 @@ class TestRound2PolishFixes:
         )
         assert "return excursion +0.153 V" in text_over
 
+        # Extreme resting_potential_V does not cancel signed excursion to +0.000 V.
+        c_big = SafetyCalculator(
+            DiscElectrode(500.0, "SS316LVM"),
+            StimProtocol(50.0, 200.0, 1.0, 0.001, charge_recovery_ratio=2.0),
+            resting_potential_V=1e20,
+        )
+        pdf_big = tmp_path / "ss_big.pdf"
+        build_report(c_big, pdf_big)
+        text_big = " ".join(
+            subprocess.check_output([pdftotext, str(pdf_big), "-"], text=True).split()
+        )
+        assert "-0.153 V of polarisation from rest" in text_big
+        assert "return excursion +0.153 V" in text_big
+
 
 
 

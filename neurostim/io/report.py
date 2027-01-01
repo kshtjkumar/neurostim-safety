@@ -504,17 +504,15 @@ def _computed_rows(
         and ww_obj.relative_to_rest
         and calc.resting_potential_V != 0.0
     ):
-        signed_exc = assessment.water_window.peak_potential_V - calc.resting_potential_V
+        lead_sign = 2 * int(calc.p.anodic_first) - 1
+        signed_exc = lead_sign * assessment.water_window.excursion_V
         peak_text = (
             f"{signed_exc:+.3f} V {_xml_escape(_potential_scale(calc))} "
             f"(absolute peak {assessment.water_window.peak_potential_V:+.3f} V "
             f"from {calc.resting_potential_V:+.3f} V rest)"
         )
         if assessment.water_window.return_peak_potential_V is not None:
-            ret_exc = (
-                assessment.water_window.return_peak_potential_V
-                - calc.resting_potential_V
-            )
+            ret_exc = -lead_sign * assessment.water_window.return_excursion_V
             peak_text += f" (return excursion {ret_exc:+.3f} V)"
     else:
         peak_text = (
