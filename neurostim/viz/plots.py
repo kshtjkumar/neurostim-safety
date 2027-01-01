@@ -12,6 +12,7 @@ import textwrap
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+import matplotlib.pyplot as plt
 import numpy as np
 
 from ..data import mccreery1990 as mccreery
@@ -74,6 +75,8 @@ def _calculator_settings(calc: SafetyCalculator) -> dict[str, Any]:
 
 def _coerce_positive_1d(name: str, values: Any) -> np.ndarray:
     """Validate a non-empty 1-D sequence of positive finite real numbers (no booleans)."""
+    if isinstance(values, str | bytes):
+        raise TypeError(f"{name} must be a sequence of real numbers, not {type(values).__name__}")
     if isinstance(values, np.ndarray):
         if np.issubdtype(values.dtype, np.bool_):
             raise TypeError(f"{name} must contain real numbers, not bool")
@@ -85,8 +88,14 @@ def _coerce_positive_1d(name: str, values: Any) -> np.ndarray:
             arr = np.asarray(
                 [_coerce_float(f"{name} element", v) for v in values], dtype=float
             )
-        else:
+        elif np.issubdtype(values.dtype, np.integer) or np.issubdtype(
+            values.dtype, np.floating
+        ):
             arr = np.asarray(values, dtype=float)
+        else:
+            raise TypeError(
+                f"{name} must contain real numbers, got dtype {values.dtype}"
+            )
     else:
         raw = list(values)
         if not raw:
@@ -136,7 +145,18 @@ def shannon_safe_operating_area(
     to the reference values when it is not one of them: it is the line the operating
     point's colour was decided against (ledger 55).
     """
-    if (
+    if isinstance(charge_range_uC, np.ndarray):
+        if charge_range_uC.ndim != 1 or charge_range_uC.size != 2:
+            raise ValueError(
+                f"charge_range_uC must be a (low, high) 2-tuple, got {charge_range_uC!r}"
+            )
+        if np.issubdtype(charge_range_uC.dtype, np.bool_):
+            raise TypeError(
+                f"charge_range_uC must contain real numbers, not bool ({charge_range_uC!r})"
+            )
+        q_low = _coerce_float("charge_range_uC[0]", charge_range_uC[0])
+        q_high = _coerce_float("charge_range_uC[1]", charge_range_uC[1])
+    elif (
         isinstance(charge_range_uC, str | bytes)
         or not isinstance(charge_range_uC, Sequence)
         or len(charge_range_uC) != 2
@@ -144,8 +164,9 @@ def shannon_safe_operating_area(
         raise ValueError(
             f"charge_range_uC must be a (low, high) 2-tuple, got {charge_range_uC!r}"
         )
-    q_low = _coerce_float("charge_range_uC[0]", charge_range_uC[0])
-    q_high = _coerce_float("charge_range_uC[1]", charge_range_uC[1])
+    else:
+        q_low = _coerce_float("charge_range_uC[0]", charge_range_uC[0])
+        q_high = _coerce_float("charge_range_uC[1]", charge_range_uC[1])
     if not (math.isfinite(q_low) and math.isfinite(q_high)) or q_low <= 0.0 or q_high <= q_low:
         raise ValueError(
             f"charge_range_uC must be a finite (low, high) pair with 0 < low < high, "
@@ -727,10 +748,6 @@ def material_comparison(
     span nearly three orders of magnitude, so the axis is logarithmic and the applied
     value is drawn as a single reference line.
     """
-    apply_style()
-    if ax is None:
-        _, ax = subplots(width_mm=SINGLE_COLUMN_MM, height_mm=62.0)
-
     mats = [
         m if isinstance(m, Material) else get_material(m)
         for m in (materials if materials is not None else list_materials())
@@ -748,6 +765,10 @@ def material_comparison(
         )
         for m in mats
     ]
+
+    apply_style()
+    if ax is None:
+        _, ax = subplots(width_mm=SINGLE_COLUMN_MM, height_mm=62.0)
     limits = [
         (res.cic_limit_uC_cm2 * (phase_scale / used_scale))
         for res, _, used_scale in evals
@@ -812,6 +833,9 @@ def safety_summary(
     The settings come from :func:`_calculator_settings`, which reads the constructor
     rather than a list, so a setting added later cannot be forgotten here.
     """
+    width_val = _coerce_float("width_mm", width_mm)
+    if not math.isfinite(width_val) or width_val <= 0.0:
+        raise ValueError(f"width_mm must be finite and > 0, got {width_mm!r}")
     apply_style()
     settings = _calculator_settings(calc)
     if compliance_V is not None:
@@ -819,52 +843,56 @@ def safety_summary(
 
     # 125 mm, not 115: panel (b)'s legend sits below its axes (ledger 166), and the extra
     # height keeps the four plotting areas the size they were.
-    fig, axes = subplots(2, 2, width_mm=width_mm, height_mm=125.0)
-    (ax_a, ax_b), (ax_c, ax_d) = axes
+    fig, axes = subplots(2, 2, width_mm=width_val, height_mm=125.0)
+    try:
+        (ax_a, ax_b), (ax_c, ax_d) = axes
 
-    shannon_safe_operating_area(calc, ax=ax_a)
-    panel_label(ax_a, "a")
+        shannon_safe_operating_area(calc, ax=ax_a)
+        panel_label(ax_a, "a")
 
-    current_limit_sweep(calc.e, calc.p, ax=ax_b, **settings)
-    panel_label(ax_b, "b")
+        current_limit_sweep(calc.e, calc.p, ax=ax_b, **settings)
+        panel_label(ax_b, "b")
 
-    shipped = list_materials()
-    if any(m.key == calc.material.key for m in shipped):
-        mats = [calc.material if m.key == calc.material.key else m for m in shipped]
-    else:
-        mats = [calc.material, *shipped]
-    material_comparison(
-        calc.e,
-        calc.p,
-        ax=ax_c,
-        materials=mats,
-        policy=calc.policy,
-        medium=calc.medium,
-    )
-    panel_label(ax_c, "c")
+        shipped = list_materials()
+        if any(m.key == calc.material.key for m in shipped):
+            mats = [calc.material if m.key == calc.material.key else m for m in shipped]
+        else:
+            mats = [calc.material, *shipped]
+        material_comparison(
+            calc.e,
+            calc.p,
+            ax=ax_c,
+            materials=mats,
+            policy=calc.policy,
+            medium=calc.medium,
+        )
+        panel_label(ax_c, "c")
 
-    radial_field_profile(
-        calc.p.current_uA,
-        calc.e,
-        ax=ax_d,
-        sigma_S_per_m=calc.tissue_conductivity_S_per_m,
-    )
-    panel_label(ax_d, "d")
+        radial_field_profile(
+            calc.p.current_uA,
+            calc.e,
+            ax=ax_d,
+            sigma_S_per_m=calc.tissue_conductivity_S_per_m,
+        )
+        panel_label(ax_d, "d")
 
-    if compliance_V is None:
-        assessment = calc.assess()
-    else:
-        try:
-            assessment = SafetyCalculator(calc.e, calc.p, **settings).assess()
-        except ValueError:
-            # Reached only when a caller patched current_limit_sweep to intercept an
-            # otherwise-invalid compliance_V override (ledger 62 / L4).
+        if compliance_V is None:
             assessment = calc.assess()
-    fig.suptitle(
-        f"{calc.e.shape_name} electrode, {calc.material.key} — {assessment.status.value}",
-        fontsize=8.5,
-        fontweight="bold",
-        y=1.0,
-    )
-    fig.tight_layout(pad=1.1, h_pad=2.2, w_pad=2.6)
+        else:
+            try:
+                assessment = SafetyCalculator(calc.e, calc.p, **settings).assess()
+            except ValueError:
+                # Reached only when a caller patched current_limit_sweep to intercept an
+                # otherwise-invalid compliance_V override (ledger 62 / L4).
+                assessment = calc.assess()
+        fig.suptitle(
+            f"{calc.e.shape_name} electrode, {calc.material.key} — {assessment.status.value}",
+            fontsize=8.5,
+            fontweight="bold",
+            y=1.0,
+        )
+        fig.tight_layout(pad=1.1, h_pad=2.2, w_pad=2.6)
+    except Exception:
+        plt.close(fig)
+        raise
     return fig, axes

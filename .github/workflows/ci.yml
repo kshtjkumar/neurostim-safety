@@ -171,8 +171,8 @@ jobs:
           coverage json -o coverage.json
 
       - name: Enforce the branch-point floor
-        # G3, met at C7.6 (84.77 %, 562/663) and raised in 0.16.1: 85.93 % measured
-        # (849/988 points; the audit baseline was 48.30 %), and every module of >= 4 points
+        # G3, met at C7.6 (84.77 %, 562/663) and raised in 0.16.1: 86.18 % measured
+        # (898/1042 points; the audit baseline was 48.30 %), and every module of >= 4 points
         # at or above 60 %. Raise it as coverage rises; never lower it.
         run: python scripts/branch_floor.py --json coverage.json --min 85.0 --module-min 60 --module-min-points 4
 

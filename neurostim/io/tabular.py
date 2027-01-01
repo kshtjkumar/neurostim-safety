@@ -7,13 +7,15 @@ materials -- and you want one row of safety results per combination.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import functools
 import json
 import math
 import numbers
+import sys
 import warnings
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import MISSING, asdict, fields, is_dataclass
 from pathlib import Path
 from typing import Any
@@ -486,6 +488,23 @@ def _frame(
     return frame
 
 
+@contextlib.contextmanager
+def _csv_unlimited_fields() -> Iterator[None]:
+    """Temporarily raise ``csv.field_size_limit`` so >= 128 KiB CSV cells do not fail pre-checks."""
+    previous = csv.field_size_limit()
+    limit = sys.maxsize
+    while limit > previous:
+        try:
+            csv.field_size_limit(limit)
+            break
+        except OverflowError:
+            limit //= 10
+    try:
+        yield
+    finally:
+        csv.field_size_limit(previous)
+
+
 def read_batch_csv(path: str | Path, **kwargs: Any) -> pd.DataFrame:
     """Read a batch specification CSV and assess every row.
 
@@ -496,20 +515,28 @@ def read_batch_csv(path: str | Path, **kwargs: Any) -> pd.DataFrame:
     (ledger 51).
     """
     csv_path = Path(path)
+    effective_cols: int | None = None
     try:
-        with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
+        with (
+            csv_path.open("r", encoding="utf-8-sig", newline="") as handle,
+            _csv_unlimited_fields(),
+        ):
             reader = csv.reader(handle)
             header = next(reader, None)
             if header is not None:
-                n_cols = len(header)
+                effective_cols = len(header)
+                while effective_cols > 0 and not header[effective_cols - 1].strip():
+                    effective_cols -= 1
                 for row_num, row in enumerate(reader, start=2):
                     if not row or all(not cell.strip() for cell in row):
                         continue
-                    if len(row) > n_cols and any(cell.strip() for cell in row[n_cols:]):
+                    if len(row) > effective_cols and any(
+                        cell.strip() for cell in row[effective_cols:]
+                    ):
                         raise ValueError(
                             f"cannot read batch CSV {path}: row {row_num} has "
-                            f"{len(row)} columns against the header's {n_cols} "
-                            f"(extra non-empty value(s): {row[n_cols:]!r})"
+                            f"{len(row)} columns against the header's {effective_cols} "
+                            f"(extra non-empty value(s): {row[effective_cols:]!r})"
                         )
         # Keep empty cells as "" rather than float("nan") so blank optional columns
         # (including compliance_V) fall back to their defaults while explicit "nan"
@@ -517,8 +544,26 @@ def read_batch_csv(path: str | Path, **kwargs: Any) -> pd.DataFrame:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", pd.errors.ParserWarning)
             frame = pd.read_csv(csv_path, keep_default_na=False, index_col=False)
-    except (UnicodeDecodeError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
+    except (
+        csv.Error,
+        UnicodeDecodeError,
+        pd.errors.ParserError,
+        pd.errors.EmptyDataError,
+    ) as exc:
         raise ValueError(f"cannot read batch CSV {path}: {type(exc).__name__}: {exc}") from exc
+    if effective_cols is not None and effective_cols < len(frame.columns):
+        trailing = list(frame.columns[effective_cols:])
+        if all(
+            (str(col).startswith("Unnamed:") or not str(col).strip())
+            and all(not str(v).strip() for v in frame[col])
+            for col in trailing
+        ):
+            frame = frame.iloc[:, :effective_cols]
+    if not frame.empty:
+        non_blank = frame.apply(
+            lambda row: any(str(v).strip() != "" for v in row), axis=1
+        )
+        frame = frame.loc[non_blank].reset_index(drop=True)
     if frame.empty:
         raise ValueError(f"batch CSV {path} has no rows to assess (header only)")
     return assess_batch(frame.to_dict(orient="records"), **kwargs)

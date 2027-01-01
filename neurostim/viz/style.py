@@ -166,10 +166,10 @@ IMAGE_EXTENSIONS = frozenset({"svg", "pdf", "tif", "tiff", "png", "eps", "ps", "
 
 
 def _coerce_dpi(dpi: float) -> int | float:
-    """Coerce ``dpi`` (including NumPy integer/float scalars) to a positive builtin number."""
+    """Coerce ``dpi`` (including NumPy integer/float scalars) to a finite number >= 1."""
     dpi_f = _coerce_float("dpi", dpi)
-    if not math.isfinite(dpi_f) or dpi_f <= 0.0:
-        raise ValueError(f"dpi must be finite and > 0, got {dpi!r}")
+    if not math.isfinite(dpi_f) or dpi_f < 1.0:
+        raise ValueError(f"dpi must be finite and >= 1, got {dpi!r}")
     return int(dpi_f) if dpi_f.is_integer() else dpi_f
 
 
@@ -198,29 +198,49 @@ def save_publication(
     per-process ``uuid4``, matplotlib's own version is kept out of the file, and the
     embedded date follows ``SOURCE_DATE_EPOCH`` when it is set. See :mod:`neurostim._repro`.
     """
-    dpi_val = _coerce_dpi(dpi)
-    base = Path(path)
-    if base.suffix.lower().lstrip(".") in IMAGE_EXTENSIONS:
-        base = base.with_suffix("")
-    base.parent.mkdir(parents=True, exist_ok=True)
-
     written: list[Path] = []
     try:
+        dpi_val = _coerce_dpi(dpi)
+        if isinstance(formats, str | bytes):
+            raise TypeError(
+                f"formats must be a sequence of format names, not {type(formats).__name__} ({formats!r})"
+            )
+        fmt_items = list(formats)
+        if not fmt_items:
+            raise ValueError("formats must not be empty")
+        fmt_norms: list[str] = []
+        for fmt in fmt_items:
+            if not isinstance(fmt, str):
+                raise TypeError(f"format name must be str, got {type(fmt).__name__} ({fmt!r})")
+            norm = fmt.strip().lower().lstrip(".")
+            if not norm:
+                raise ValueError(f"format name must be non-empty, got {fmt!r}")
+            fmt_norms.append(norm)
+
+        base = Path(path)
+        if base.suffix.lower().lstrip(".") in IMAGE_EXTENSIONS:
+            base = base.with_suffix("")
+        base.parent.mkdir(parents=True, exist_ok=True)
+
         with mpl.rc_context({"svg.hashsalt": _repro.SVG_HASH_SALT}):
-            for fmt in formats:
-                fmt_norm = fmt.strip().lower().lstrip(".")
+            for fmt_norm in fmt_norms:
                 out = base.with_name(f"{base.name}.{fmt_norm}")
                 if fmt_norm in ("tif", "tiff"):
                     _save_tiff(fig, out, dpi_val)
                 else:
                     metadata = _repro.VECTOR_METADATA.get(fmt_norm)
-                    fig.savefig(
-                        out,
-                        format=fmt_norm,
-                        dpi=dpi_val,
-                        bbox_inches="tight",
-                        metadata=metadata,
-                    )
+                    try:
+                        fig.savefig(
+                            out,
+                            format=fmt_norm,
+                            dpi=dpi_val,
+                            bbox_inches="tight",
+                            metadata=metadata,
+                        )
+                    except SystemError as exc:
+                        raise ValueError(
+                            f"dpi={dpi!r} is too small to render format {fmt_norm!r}"
+                        ) from exc
                 written.append(out)
     finally:
         if close:
@@ -236,9 +256,16 @@ def _save_tiff(fig: plt.Figure, out: Path, dpi: int | float) -> None:
 
     dpi_val = _coerce_dpi(dpi)
     buffer = io.BytesIO()
-    fig.savefig(buffer, format="png", dpi=dpi_val, bbox_inches="tight")
-    buffer.seek(0)
-    with Image.open(buffer) as image:
-        image.convert("RGB").save(
-            out, format="TIFF", compression="tiff_lzw", dpi=(dpi_val, dpi_val)
-        )
+    try:
+        fig.savefig(buffer, format="png", dpi=dpi_val, bbox_inches="tight")
+        buffer.seek(0)
+        with Image.open(buffer) as image:
+            if image.width < 1 or image.height < 1:
+                raise ValueError(f"dpi={dpi!r} is too small to render a valid TIFF")
+            image.convert("RGB").save(
+                out, format="TIFF", compression="tiff_lzw", dpi=(dpi_val, dpi_val)
+            )
+    except SystemError as exc:
+        raise ValueError(
+            f"dpi={dpi!r} is too small to render at least 1x1 pixels for TIFF"
+        ) from exc

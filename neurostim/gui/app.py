@@ -500,9 +500,12 @@ class SafetyWindow(QMainWindow):
         )
         if not path:
             return
+        import matplotlib.pyplot as plt
+
         from ..viz.plots import safety_summary
         from ..viz.style import save_publication
 
+        figs_before = set(plt.get_fignums())
         fig = None
         try:
             fig, _ = safety_summary(self._calc)
@@ -512,9 +515,9 @@ class SafetyWindow(QMainWindow):
             return
         finally:
             if fig is not None:
-                import matplotlib.pyplot as plt
-
                 plt.close(fig)
+            for num in set(plt.get_fignums()) - figs_before:
+                plt.close(num)
         QMessageBox.information(
             self, "Figure written", "\n".join(str(p) for p in written)
         )

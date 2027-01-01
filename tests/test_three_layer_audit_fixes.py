@@ -1162,4 +1162,319 @@ class TestThreeLayerReviewHardening:
         assert lc.commit_hashes("deadbee; cafef00") == ["deadbee", "cafef00"]
 
 
+class TestRound2PolishFixes:
+    """Regression tests for Round-2 Claude Opus 5.5 re-audit minor polish findings."""
+
+    def test_shannon_accepts_1d_ndarray_and_rejects_bad_dtypes(self) -> None:
+        before = set(plt.get_fignums())
+        ax = plots.shannon_safe_operating_area(
+            charge_range_uC=cast(Any, np.array([1e-3, 10.0]))
+        )
+        plt.close(ax.figure)
+        assert set(plt.get_fignums()) == before
+
+        with pytest.raises(ValueError, match="2-tuple"):
+            plots.shannon_safe_operating_area(
+                charge_range_uC=cast(Any, np.array([[1e-3, 10.0]]))
+            )
+        with pytest.raises(TypeError, match="bool"):
+            plots.shannon_safe_operating_area(
+                charge_range_uC=cast(Any, np.array([True, False]))
+            )
+        for bad_arr in (
+            np.array(["10", "20"]),
+            np.array([1 + 5j, 2 + 0j]),
+            np.array(["2020-01-01", "2020-01-02"], dtype="datetime64"),
+        ):
+            with pytest.raises(TypeError, match="real numbers"):
+                plots.current_limit_sweep(
+                    DiscElectrode(500.0, "Pt"),
+                    StimProtocol(50.0, 200.0, 50.0, 1.0),
+                    currents_uA=cast(Any, bad_arr),
+                )
+        with pytest.raises(TypeError, match="real numbers"):
+            plots.current_limit_sweep(
+                DiscElectrode(500.0, "Pt"),
+                StimProtocol(50.0, 200.0, 50.0, 1.0),
+                currents_uA=cast(Any, "10"),
+            )
+        assert set(plt.get_fignums()) == before
+
+    def test_no_figure_leaks_on_validation_and_panel_failures(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        before = set(plt.get_fignums())
+        e = DiscElectrode(500.0, "Pt")
+        p = StimProtocol(50.0, 200.0, 50.0, 1.0)
+        calc = SafetyCalculator(e, p)
+
+        with pytest.raises(ValueError, match="medium"):
+            plots.material_comparison(e, p, medium="bogus")
+        with pytest.raises(ValueError, match="policy"):
+            plots.material_comparison(e, p, policy="bogus")
+        assert set(plt.get_fignums()) == before
+
+        with pytest.raises(ValueError, match="width_mm"):
+            plots.safety_summary(calc, width_mm=0.0)
+        with pytest.raises(ValueError):
+            plots.safety_summary(calc, compliance_V=-1.0)
+        assert set(plt.get_fignums()) == before
+
+        fig, _ = plt.subplots()
+        with pytest.raises(ValueError, match="dpi"):
+            style.save_publication(fig, tmp_path / "x", dpi=0, close=True)
+        assert set(plt.get_fignums()) == before
+
+        fig2, _ = plt.subplots()
+        with pytest.raises(TypeError, match="formats"):
+            style.save_publication(
+                fig2, tmp_path / "x", formats=cast(Any, "svg"), close=True
+            )
+        assert set(plt.get_fignums()) == before
+
+        fig3, _ = plt.subplots()
+        with pytest.raises(ValueError, match="empty"):
+            style.save_publication(fig3, tmp_path / "x", formats=(), close=True)
+        assert set(plt.get_fignums()) == before
+
+        fig4, _ = plt.subplots()
+        with pytest.raises(TypeError, match="str"):
+            style.save_publication(
+                fig4, tmp_path / "x", formats=cast(Any, (123,)), close=True
+            )
+        assert set(plt.get_fignums()) == before
+
+        fig5, _ = plt.subplots()
+        with pytest.raises(ValueError, match="non-empty"):
+            style.save_publication(fig5, tmp_path / "x", formats=("  ",), close=True)
+        assert set(plt.get_fignums()) == before
+
+        fig6, _ = plt.subplots()
+        with pytest.raises(ValueError, match="dpi"):
+            style.save_publication(
+                fig6, tmp_path / "tiny", formats=("tiff",), dpi=1e-9, close=True
+            )
+        assert set(plt.get_fignums()) == before
+
+        # Even if safety_summary fails partway through a mocked panel, no figure leaks.
+        def _boom(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("panel boom")
+
+        monkeypatch.setattr(plots, "radial_field_profile", _boom)
+        with pytest.raises(RuntimeError, match="panel boom"):
+            plots.safety_summary(calc)
+        assert set(plt.get_fignums()) == before
+
+    def test_fem_regex_sep_large_cell_and_array_dtypes(self, tmp_path: Path) -> None:
+        re_file = tmp_path / "re.txt"
+        re_file.write_text(
+            "x;y;z;V\n0;0;0;1\n1;0;0;2\n0;1;0;3\n0;0;1;4\n7;7;7;7;999\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="extra non-empty"):
+            load_field(re_file, sep=r"\s*;\s*")
+
+        re_ok = tmp_path / "re_ok.txt"
+        re_ok.write_text(
+            "x;y;z;V\n0;0;0;1;\n1;0;0;2;\n0;1;0;3;\n0;0;1;4;\n",
+            encoding="utf-8",
+        )
+        field_ok = load_field(re_ok, sep=r"\s*;\s*")
+        assert len(field_ok.potential_V) == 4
+
+        big_fem = tmp_path / "big_fem.csv"
+        big_tag = "x" * 140_000
+        big_fem.write_text(
+            f"x,y,z,V,tag\n0,0,0,1,{big_tag}\n1,0,0,2,a\n0,1,0,3,b\n0,0,1,4,c\n",
+            encoding="utf-8",
+        )
+        assert len(load_field(big_fem).potential_V) == 4
+
+        pts = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+        for bad_v in (
+            np.array([True, False, True, False]),
+            np.array([1 + 2j, 2.0, 3.0, 4.0]),
+            np.array(["1", "2", "3", "4"]),
+            np.array(["2020-01-01", "2020-01-02", "2020-01-03", "2020-01-04"], dtype="datetime64"),
+            [True, 2.0, 3.0, 4.0],
+            "1234",
+        ):
+            with pytest.raises(TypeError, match="real numbers"):
+                FEMField(pts, cast(Any, bad_v))
+
+    def test_batch_csv_large_cell_header_trailing_comma_and_blank_rows(
+        self, tmp_path: Path
+    ) -> None:
+        big_csv = tmp_path / "big.csv"
+        big_lbl = "a" * 140_000
+        big_csv.write_text(
+            "label,shape,diameter_um,material,current_uA,pulse_width_us,frequency_hz,train_duration_s\n"
+            f"{big_lbl},disc,500,Pt,50,200,50,1\n",
+            encoding="utf-8",
+        )
+        df_big = read_batch_csv(big_csv)
+        assert len(df_big) == 1
+        assert df_big.iloc[0]["status"] in ("PASS", "CAUTION", "FAIL")
+
+        trailing_csv = tmp_path / "trailing.csv"
+        trailing_csv.write_text(
+            "label,shape,diameter_um,material,current_uA,pulse_width_us,frequency_hz,train_duration_s,\n"
+            "r1,disc,500,Pt,50,200,50,1,\n"
+            ",,,,,,,,\n",
+            encoding="utf-8",
+        )
+        with warnings.catch_warnings(record=True) as ws:
+            warnings.simplefilter("always")
+            df_tr = read_batch_csv(trailing_csv)
+        assert len(df_tr) == 1
+        assert df_tr.iloc[0]["status"] in ("PASS", "CAUTION", "FAIL")
+        assert not [w for w in ws if "failed to build" in str(w.message)]
+
+    def test_material_strict_bool_and_str_validation(self) -> None:
+        from neurostim.materials import ChronicThreshold
+
+        c = SafetyCalculator(
+            DiscElectrode(200.0, cast(Any, with_measured_cic(get_material("Pt"), 100.0))),
+            StimProtocol(50.0, 200.0, 130.0, 1.0),
+        )
+        base_dict = json.loads(report_to_json(c))["electrode"]
+
+        d_bool = json.loads(json.dumps(base_dict))
+        d_bool["material"]["cic"]["verified"] = "false"
+        with pytest.raises(TypeError, match="verified must be a bool"):
+            electrode_from_dict(d_bool)
+
+        d_med = json.loads(json.dumps(base_dict))
+        d_med["material"]["cic"]["medium"] = 5
+        with pytest.raises(TypeError, match="medium must be str"):
+            electrode_from_dict(d_med)
+
+        with pytest.raises(TypeError, match="verified must be a bool"):
+            WaterWindow(-0.6, 0.8, reference="cogan2008", verified=cast(Any, "false"))
+        with pytest.raises(TypeError, match="verified must be a bool"):
+            ChronicThreshold(
+                50.0, 50.0, "dissolution", "cogan2008", verified=cast(Any, "false")
+            )
+        with pytest.raises(ValueError, match="mechanism"):
+            Material(
+                key="X",
+                name="Custom",
+                mechanism=cast(Any, "bogus"),
+                cic=get_material("Pt").cic,
+            )
+        with pytest.raises(TypeError, match="key must be str"):
+            Material(
+                key=cast(Any, 5),
+                name="Custom",
+                mechanism="capacitive",
+                cic=get_material("Pt").cic,
+            )
+        with pytest.raises(ValueError, match="units"):
+            MeasuredRange(0.1, 0.2, units="C/cm2", reference="cogan2008")
+        with pytest.raises(ValueError, match="area_basis"):
+            MeasuredRange(
+                0.1, 0.2, units="mC/cm2", reference="cogan2008", area_basis=cast(Any, "other")
+            )
+        with pytest.raises(ValueError, match="recommended_policy"):
+            MeasuredRange(
+                0.1,
+                0.2,
+                units="mC/cm2",
+                reference="cogan2008",
+                recommended_policy=cast(Any, "bogus"),
+            )
+        with pytest.raises(TypeError, match="scale must be str"):
+            WaterWindow(-0.6, 0.8, reference="cogan2008", scale=cast(Any, 123))
+        with pytest.raises(TypeError, match="mechanism must be str"):
+            ChronicThreshold(50.0, 50.0, cast(Any, 123), "cogan2008")
+        with pytest.raises(ValueError, match="mechanism must be a non-empty"):
+            ChronicThreshold(50.0, 50.0, "   ", "cogan2008")
+        with pytest.raises(ValueError, match="key must be a non-empty"):
+            Material(
+                key="  ",
+                name="Custom",
+                mechanism="capacitive",
+                cic=get_material("Pt").cic,
+            )
+        with pytest.raises(TypeError, match="mechanism must be str"):
+            Material(
+                key="X",
+                name="Custom",
+                mechanism=cast(Any, 1),
+                cic=get_material("Pt").cic,
+            )
+        with pytest.raises(TypeError, match="cic must be MeasuredRange"):
+            Material(key="X", name="Custom", mechanism="capacitive", cic=cast(Any, {}))
+        with pytest.raises(TypeError, match="water_window must be WaterWindow"):
+            Material(
+                key="X",
+                name="Custom",
+                mechanism="capacitive",
+                cic=get_material("Pt").cic,
+                water_window=cast(Any, (-0.6, 0.8)),
+            )
+        with pytest.raises(TypeError, match="chronic_threshold must be ChronicThreshold"):
+            Material(
+                key="X",
+                name="Custom",
+                mechanism="capacitive",
+                cic=get_material("Pt").cic,
+                chronic_threshold=cast(Any, (50.0, 50.0)),
+            )
+        with pytest.raises(TypeError, match="note must be str"):
+            Material(
+                key="X",
+                name="Custom",
+                mechanism="capacitive",
+                cic=get_material("Pt").cic,
+                note=cast(Any, 123),
+            )
+        with pytest.raises(TypeError, match="aliases must be a tuple of str"):
+            Material(
+                key="X",
+                name="Custom",
+                mechanism="capacitive",
+                cic=get_material("Pt").cic,
+                aliases=cast(Any, (123,)),
+            )
+
+    def test_pdf_report_relative_to_rest_prints_signed_excursion(
+        self, tmp_path: Path
+    ) -> None:
+        import shutil
+
+        pdftotext = shutil.which("pdftotext")
+        if pdftotext is None:
+            pytest.skip("pdftotext not available")
+
+        from neurostim.io.report import build_report
+
+        c_ss = SafetyCalculator(
+            DiscElectrode(500.0, "SS316LVM"),
+            StimProtocol(50.0, 200.0, 50.0, 1.0),
+            resting_potential_V=0.3,
+        )
+        pdf_path = tmp_path / "ss_rel.pdf"
+        build_report(c_ss, pdf_path)
+        text = " ".join(
+            subprocess.check_output([pdftotext, str(pdf_path), "-"], text=True).split()
+        )
+        assert "-0.153 V of polarisation from rest" in text
+        assert "absolute peak +0.147 V from +0.300 V rest" in text
+
+        # Over-recovery return excursion also renders cleanly when relative_to_rest=True.
+        c_over = SafetyCalculator(
+            DiscElectrode(500.0, "SS316LVM"),
+            StimProtocol(50.0, 200.0, 1.0, 0.001, charge_recovery_ratio=2.0),
+            resting_potential_V=0.3,
+        )
+        pdf_over = tmp_path / "ss_over.pdf"
+        build_report(c_over, pdf_over)
+        text_over = " ".join(
+            subprocess.check_output([pdftotext, str(pdf_over), "-"], text=True).split()
+        )
+        assert "return excursion +0.153 V" in text_over
+
+
+
 

@@ -110,6 +110,39 @@ class MeasuredRange:
         # so float32 precision never leaks into limit back-solves (ledger 198).
         object.__setattr__(self, "low", _coerce_float("low", self.low))
         object.__setattr__(self, "high", _coerce_float("high", self.high))
+        object.__setattr__(self, "verified", _coerce_bool("verified", self.verified))
+        object.__setattr__(
+            self, "approximate", _coerce_bool("approximate", self.approximate)
+        )
+        for attr in (
+            "units",
+            "reference",
+            "waveform",
+            "bias",
+            "medium",
+            "area_basis",
+            "recommendation_note",
+            "note",
+        ):
+            val = getattr(self, attr)
+            if not isinstance(val, str):
+                raise TypeError(
+                    f"MeasuredRange.{attr} must be str, got {type(val).__name__} ({val!r})"
+                )
+        if self.units not in ("mC/cm2", "uC/cm2"):
+            raise ValueError(
+                f"MeasuredRange.units must be 'mC/cm2' or 'uC/cm2', got {self.units!r}"
+            )
+        if self.area_basis not in ("geometric", "real", "unspecified"):
+            raise ValueError(
+                f"MeasuredRange.area_basis must be 'geometric', 'real', or 'unspecified', "
+                f"got {self.area_basis!r}"
+            )
+        if self.recommended_policy not in (None, "conservative", "nominal", "optimistic"):
+            raise ValueError(
+                f"MeasuredRange.recommended_policy must be None or "
+                f"'conservative'/'nominal'/'optimistic', got {self.recommended_policy!r}"
+            )
         if self.pulse_width_us is not None:
             pw = _coerce_float("pulse_width_us", self.pulse_width_us)
             if not math.isfinite(pw) or pw <= 0.0:
@@ -301,9 +334,17 @@ class WaterWindow:
         cathodic = _coerce_float("cathodic_V", self.cathodic_V)
         anodic = _coerce_float("anodic_V", self.anodic_V)
         rel = _coerce_bool("relative_to_rest", self.relative_to_rest)
+        verified = _coerce_bool("verified", self.verified)
+        for attr in ("reference", "scale", "note", "inherited_from"):
+            val = getattr(self, attr)
+            if not isinstance(val, str):
+                raise TypeError(
+                    f"WaterWindow.{attr} must be str, got {type(val).__name__} ({val!r})"
+                )
         object.__setattr__(self, "cathodic_V", cathodic)
         object.__setattr__(self, "anodic_V", anodic)
         object.__setattr__(self, "relative_to_rest", rel)
+        object.__setattr__(self, "verified", verified)
         if not (math.isfinite(cathodic) and math.isfinite(anodic)):
             raise ValueError(
                 f"WaterWindow limits must be finite, got [{cathodic!r}, {anodic!r}] "
@@ -399,6 +440,15 @@ class ChronicThreshold:
         object.__setattr__(
             self, "high_uC_cm2", _coerce_float("high_uC_cm2", self.high_uC_cm2)
         )
+        object.__setattr__(self, "verified", _coerce_bool("verified", self.verified))
+        for attr in ("mechanism", "reference", "note", "inherited_from"):
+            val = getattr(self, attr)
+            if not isinstance(val, str):
+                raise TypeError(
+                    f"ChronicThreshold.{attr} must be str, got {type(val).__name__} ({val!r})"
+                )
+        if not self.mechanism.strip():
+            raise ValueError("ChronicThreshold.mechanism must be a non-empty string")
         _check_bounds(
             "ChronicThreshold", "band", self.low_uC_cm2, self.high_uC_cm2,
             reference=self.reference,
@@ -443,6 +493,51 @@ class Material:
     ``"water window"`` or ``"chronic threshold"``. The check that needed the constant does
     not run, and says why, as does the assessment's incomplete-limits note (ledger 25).
     """
+
+    def __post_init__(self) -> None:
+        for attr in ("key", "name"):
+            val = getattr(self, attr)
+            if not isinstance(val, str):
+                raise TypeError(
+                    f"Material.{attr} must be str, got {type(val).__name__} ({val!r})"
+                )
+            if not val.strip():
+                raise ValueError(f"Material.{attr} must be a non-empty string")
+        if not isinstance(self.mechanism, str):
+            raise TypeError(
+                f"Material.mechanism must be str, got {type(self.mechanism).__name__}"
+            )
+        if self.mechanism not in ("capacitive", "faradaic", "faradaic/capacitive"):
+            raise ValueError(
+                f"Material.mechanism must be 'capacitive', 'faradaic', or "
+                f"'faradaic/capacitive', got {self.mechanism!r}"
+            )
+        if not isinstance(self.cic, MeasuredRange):
+            raise TypeError(
+                f"Material.cic must be MeasuredRange, got {type(self.cic).__name__}"
+            )
+        if self.water_window is not None and not isinstance(self.water_window, WaterWindow):
+            raise TypeError(
+                f"Material.water_window must be WaterWindow or None, "
+                f"got {type(self.water_window).__name__}"
+            )
+        if self.chronic_threshold is not None and not isinstance(
+            self.chronic_threshold, ChronicThreshold
+        ):
+            raise TypeError(
+                f"Material.chronic_threshold must be ChronicThreshold or None, "
+                f"got {type(self.chronic_threshold).__name__}"
+            )
+        if not isinstance(self.note, str):
+            raise TypeError(
+                f"Material.note must be str, got {type(self.note).__name__} ({self.note!r})"
+            )
+        for seq_attr in ("aliases", "dropped"):
+            seq = getattr(self, seq_attr)
+            if not isinstance(seq, tuple) or not all(isinstance(s, str) for s in seq):
+                raise TypeError(
+                    f"Material.{seq_attr} must be a tuple of str, got {seq!r}"
+                )
 
     @property
     def verified(self) -> bool:
@@ -973,7 +1068,10 @@ def with_measured_cic(
 
     - a ``(cathodic_V, anodic_V)`` or ``(low_uC_cm2, high_uC_cm2)`` pair to use your own
       value, cited as ``user_measurement`` and unverified; or a ``WaterWindow`` /
-      ``ChronicThreshold`` you built;
+      ``ChronicThreshold`` you built. Note that a plain ``(cathodic_V, anodic_V)`` tuple
+      constructs a fixed-reference window (``relative_to_rest=False``); pass ``INHERIT``
+      or an explicit ``WaterWindow(..., relative_to_rest=True)`` to keep a relative-to-rest
+      polarisation window such as ``SS316LVM``'s;
     - ``None`` to drop it. The check that needed it does not run, says why, and the
       assessment's incomplete-limits note names the drop.
     """

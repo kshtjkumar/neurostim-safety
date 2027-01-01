@@ -23,18 +23,21 @@ click away and cannot be misread.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import math
 import re
+import sys
 import warnings
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
 
-from ..geometry.base import _coerce_float
+from ..geometry.base import _coerce_float, _is_bool_scalar
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..geometry.base import Electrode
@@ -126,6 +129,54 @@ def _reject_duplicate_alias_columns(
             )
 
 
+@contextlib.contextmanager
+def _csv_unlimited_fields() -> Iterator[None]:
+    """Temporarily raise ``csv.field_size_limit`` so >= 128 KiB cells do not fail pre-checks."""
+    previous = csv.field_size_limit()
+    limit = sys.maxsize
+    while limit > previous:
+        try:
+            csv.field_size_limit(limit)
+            break
+        except OverflowError:
+            limit //= 10
+    try:
+        yield
+    finally:
+        csv.field_size_limit(previous)
+
+
+def _as_real_float_array(name: str, values: Any) -> np.ndarray:
+    """Convert ``values`` to a float ndarray while rejecting bool/str/complex/datetime inputs."""
+    if isinstance(values, str | bytes):
+        raise TypeError(f"{name} must contain real numbers, not {type(values).__name__}")
+    if isinstance(values, np.ndarray):
+        if np.issubdtype(values.dtype, np.bool_):
+            raise TypeError(f"{name} must contain real numbers, not bool")
+        if values.dtype == object:
+            flat = [_coerce_float(f"{name} element", v) for v in values.flat]
+            return np.asarray(flat, dtype=float).reshape(values.shape)
+        if np.issubdtype(values.dtype, np.integer) or np.issubdtype(
+            values.dtype, np.floating
+        ):
+            return np.asarray(values, dtype=float)
+        raise TypeError(f"{name} must contain real numbers, got dtype {values.dtype}")
+
+    def _validate_nested(obj: Any) -> None:
+        if isinstance(obj, str | bytes):
+            raise TypeError(f"{name} must contain real numbers, not {type(obj).__name__}")
+        if isinstance(obj, list | tuple):
+            for item in obj:
+                _validate_nested(item)
+            return
+        if _is_bool_scalar(obj):
+            raise TypeError(f"{name} must contain real numbers, not bool ({obj!r})")
+        _coerce_float(f"{name} element", obj)
+
+    _validate_nested(values)
+    return np.asarray(values, dtype=float)
+
+
 def _check_no_extra_nonempty_columns(
     path: Path,
     sep: str,
@@ -145,19 +196,23 @@ def _check_no_extra_nonempty_columns(
         for _ in range(skip_lines):
             next(handle, None)
         if len(sep) == 1:
-            for row in csv.reader(handle, delimiter=sep):
-                if not row or all(not cell.strip() for cell in row):
-                    continue
-                if comment and row[0].lstrip().startswith(comment):
-                    continue
-                if len(row) > expected_cols and any(
-                    cell.strip() for cell in row[expected_cols:]
-                ):
-                    raise ValueError(
-                        f"{path.name} has a row with {len(row)} columns against "
-                        f"the header's {expected_cols} (extra non-empty value(s): "
-                        f"{row[expected_cols:]!r})"
-                    )
+            try:
+                with _csv_unlimited_fields():
+                    for row in csv.reader(handle, delimiter=sep):
+                        if not row or all(not cell.strip() for cell in row):
+                            continue
+                        if comment and row[0].lstrip().startswith(comment):
+                            continue
+                        if len(row) > expected_cols and any(
+                            cell.strip() for cell in row[expected_cols:]
+                        ):
+                            raise ValueError(
+                                f"{path.name} has a row with {len(row)} columns against "
+                                f"the header's {expected_cols} (extra non-empty value(s): "
+                                f"{row[expected_cols:]!r})"
+                            )
+            except csv.Error as exc:
+                raise ValueError(f"cannot read delimited field {path.name}: {exc}") from exc
         elif sep == r"\s+":
             for raw in handle:
                 stripped = raw.strip()
@@ -168,6 +223,20 @@ def _check_no_extra_nonempty_columns(
                     raise ValueError(
                         f"{path.name} has a row with {len(parts)} columns against "
                         f"the header's {expected_cols} (extra value(s): "
+                        f"{parts[expected_cols:]!r})"
+                    )
+        else:
+            for raw in handle:
+                stripped = raw.strip()
+                if not stripped or (comment and stripped.startswith(comment)):
+                    continue
+                parts = re.split(sep, stripped)
+                if len(parts) > expected_cols and any(
+                    cell.strip() for cell in parts[expected_cols:]
+                ):
+                    raise ValueError(
+                        f"{path.name} has a row with {len(parts)} columns against "
+                        f"the header's {expected_cols} (extra non-empty value(s): "
                         f"{parts[expected_cols:]!r})"
                     )
 
@@ -263,8 +332,8 @@ class FEMField:
     note: str = ""
 
     def __post_init__(self) -> None:
-        self.points_um = np.asarray(self.points_um, dtype=float)
-        self.potential_V = np.asarray(self.potential_V, dtype=float)
+        self.points_um = _as_real_float_array("points_um", self.points_um)
+        self.potential_V = _as_real_float_array("potential_V", self.potential_V)
         if self.points_um.ndim != 2 or self.points_um.shape[1] != 3:
             raise ValueError(
                 f"points_um must have shape (n, 3), got {self.points_um.shape}"
