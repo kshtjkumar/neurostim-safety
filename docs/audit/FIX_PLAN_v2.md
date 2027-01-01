@@ -1317,6 +1317,25 @@ BLOCKED, PARTIAL or LISTED-ONLY has been repaired; the repair is named in the no
 | 204 | HIGH | — (0.16.1 release hardening) | post-publication | **FIXED** `7a11548`; headless Linux Arial/xvfb/offscreen setup added to weekly mutation workflow |
 | 205 | HIGH | — (0.16.1 release hardening) | post-publication | **FIXED** `7a11548`; complete MANIFEST.in, PEP 639/561 metadata, pillow dependency, CI package job |
 | 206 | LOW | — (0.16.1 release hardening) | post-publication | **FIXED** `19b70d2`; finalized paper.md AI statement, SECURITY.md, CODE_OF_CONDUCT contact, removed task.md |
+| 207 | CRITICAL | — (0.16.1 pre-push audit D1) | post-publication | **FIXED** `c0236dd`; single-pulse over-recovery (`r_a > 1`) net return excursion in `water_window.evaluate` and `_water_window_ceiling_uA` |
+| 208 | HIGH | — (0.16.1 pre-push audit D2, D3) | post-publication | **FIXED** `c0236dd`; compliance back-solver additive plateau and exact-cap handling near `offset_cap_V`; passing `available_V` formatting precision |
+| 209 | CRITICAL | — (0.16.1 pre-push audit D4) | post-publication | **FIXED** `c0236dd`; two-phase polarity- and width-aware counter CIC evaluation at `r_a > 1` with scaled `counter_charge.max_current_uA` and detail |
+| 210 | CRITICAL | — (0.16.1 pre-push audit D5) | post-publication | **FIXED** `c0236dd`; active-electrode phase-charge checks (`Charge injection limit`, `Shannon criterion`, `Chronic degradation`, `Microelectrode charge/phase`) scaled by `max(1, r_a)` with two-phase CIC |
+| 211 | HIGH | — (0.16.1 pre-push audit D6) | post-publication | **FIXED** `c0236dd`; zero-recovery biphasic CIC `NOT_EVALUATED` and amplitude-independent `Charge balance` gated on `recovered_fraction == 0.0` |
+| 212 | HIGH | — (0.16.1 pre-push audit D7) | post-publication | **FIXED** `c0236dd`; `_envelope_check` returns `CAUTION` when `not result.area_in_range`; README transcript regenerated |
+| 213 | LOW | — (0.16.1 pre-push audit D8) | post-publication | **FIXED** `c0236dd`; conservative `<= 50 Hz` Shannon `PASS` consistency and `validate_k` `abs(k) <= 300` overflow guard |
+| 214 | HIGH | — (0.16.1 pre-push audit D9) | post-publication | **FIXED** `c0236dd`; `math.ceil(n_pulses)` for Butterwick pulse count and input validation in `butterwick2007.py` |
+| 215 | HIGH | — (0.16.1 pre-push audit D10) | post-publication | **FIXED** `c0236dd`; NumPy float coercion and bool rejection in material dataclasses; `Material`-typed `counter_electrode.material` support |
+| 216 | LOW | — (0.16.1 pre-push audit D11) | post-publication | **FIXED** `c0236dd`; physical radius reach for `HemisphericalElectrode` in counter separation validation |
+| 217 | HIGH | — (0.16.1 pre-push audit D12) | post-publication | **FIXED** `e7d38a0`; lazy `reportlab` imports inside `neurostim/io/report.py::_require_reportlab()` so tabular, FEM, and audit work without `[report]` |
+| 218 | HIGH | — (0.16.1 pre-push audit D13) | post-publication | **FIXED** `e7d38a0`; strict boolean coercion, blank/NaN/string-number handling, and mixed-shape CSV support in `protocol.py` and `io/tabular.py` (ledger 52 preserved) |
+| 219 | HIGH | — (0.16.1 pre-push audit D14) | post-publication | **FIXED** `e7d38a0`; XML-escaped dynamic text in ReportLab PDF paragraphs |
+| 220 | HIGH | — (0.16.1 pre-push audit D15) | post-publication | **FIXED** `e7d38a0`; PDF `Charge recovery`, sub-tolerance `Net DC`, `(not applied)` CIC labels, and counter provenance in PDF and JSON |
+| 221 | HIGH | — (0.16.1 pre-push audit D16-D19) | post-publication | **FIXED** `4d2a77b`; `material_comparison` & `safety_summary` Panel (c)/`suptitle`, `current_limit_sweep` shading/validation, large-electrode plots, GUI compliance spinbox minimum, and D19 style/caption/sweep/README polish |
+| 222 | HIGH | — (0.16.1 pre-push audit D22) | post-publication | **FIXED** `e7d38a0`; COMSOL `%`-header CSV/TSV/whitespace `.txt` parsing, duplicate column rejection, numeric validation, and `QhullError -> ValueError` in `io/fem.py` |
+| 223 | HIGH | — (0.16.1 pre-push audit D20, D21) | post-publication | **FIXED** `e7d38a0`; audit `PAYLOAD_VERSION = 6` (`constants_v6`), `reproduces` integrity & strict equality, `SOURCE_DATE_EPOCH`, `-0.0` normalization, `paper.md` 84.77 %, and `provenance_audit.py` checks |
+| 224 | HIGH | — (0.16.1 pre-push audit D24, D26) | post-publication | **FIXED** `4d2a77b`; thermal validation and post-clamp `resolved_tau` warning; polarity-aware transient CIC limit, trace validation, and `t == pulse_start_us` onset exclusion |
+| 225 | LOW | — (0.16.1 pre-push audit D23, D25, D27) | post-publication | **FIXED** `4d2a77b`; `Interval` underflow/NaN/bool guards, strength-duration `-expm1`/scaled covariance/seed clamps, and defensive overflow/bool/positive/uniqueness guards |
 
 **Merge policy.** The Commit column of `CODE_MISTAKES_LOG.md` records each hash **as made**,
 and the repository's policy — written into that file's header, and repeated in CONTRIBUTING
