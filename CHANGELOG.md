@@ -5,7 +5,7 @@
 Patch release addressing packaging completeness, headless CI reliability, input scalar
 coercion, release documentation, pre-push audit defects (ledgers 207–225), adversarial
 review hardening (ledger 226), and a 3-layer physics, edge-case, and verification audit
-(ledgers 227–232).
+with review hardening (ledgers 227–233).
 
 ### Computed safety numbers and verdicts that move
 
@@ -17,22 +17,26 @@ review hardening (ledger 226), and a 3-layer physics, edge-case, and verificatio
   `I = -100 uA`, `W = 200 us`, `A = 1e-3 cm^2`, `R = 1 kohm`, `C = 40 uF/cm^2` no longer
   folds `+0.3 V` into `V_a` (`C_eff = 189.3`, extrapolated `CIC = 113.6 uC/cm^2`); with
   `resting_potential_V = 0.3` it recovers `~40 uF/cm^2` and `~36 uC/cm^2`.
-- **SIROF interpulse-bias capacitance (ledger 228):** `MeasuredRange` now records
+- **SIROF interpulse-bias capacitance (ledgers 228, 233):** `MeasuredRange` now records
   `cathodic_bias_V` / `anodic_bias_V` (`0.6 V` on `SIROF`), so
   `effective_capacitance_uF_cm2` uses SIROF's measured `1.2 V` cathodic swing
   (`+0.6 V -> -0.6 V`) instead of `0.6 V`, moving cathodic `C_eff` from `8333.3` to
-  `4166.7 uF/cm^2`. Examples: `max_charge_density_in_window_uC_cm2("SIROF",
-  anodic_first=False, resting_potential_V=0.6)` moves `10000 -> 5000 uC/cm^2` (and
-  `5000 -> 2500 uC/cm^2` unbiased at `0 V`); `DiscElectrode(50, "SIROF")` at `400 us,
-  rest = -0.58 V` moves Water window ceiling `8.181 -> 4.090 uA`;
+  `4166.7 uF/cm^2`, and caps unsplit opposite-polarity anodic `C_eff` at the same
+  measured `4166.7 uF/cm^2` instead of fabricating `6250.0 uF/cm^2` (`5000 / 0.8`).
+  Examples: `max_charge_density_in_window_uC_cm2("SIROF", anodic_first=False,
+  resting_potential_V=0.6)` moves `10000 -> 5000 uC/cm^2` (`5000 -> 2500 uC/cm^2`
+  unbiased at `0 V`); `max_charge_density_in_window_uC_cm2("SIROF", anodic_first=True,
+  resting_potential_V=0.0)` moves `5000 -> 3333.3 uC/cm^2`; `DiscElectrode(50, "SIROF")`
+  at `400 us, rest = -0.58 V` moves Water window ceiling `8.181 -> 4.090 uA`;
   `DiscElectrode(500, "SIROF")` at `500 uA, 50 us` moves `required_compliance_V`
   `1.4301 -> 1.4316 V` and `peak_electrode_potential_V` `-0.001528 -> -0.003056 V`.
-- **In-vivo water-window and compliance interfacial capacitance (ledger 229):**
+- **In-vivo water-window and compliance interfacial capacitance (ledgers 229, 233):**
   `water_window` and `compliance` now propagate `medium="in_vivo"` into
   `effective_capacitance_uF_cm2` (derating derived `C_eff` by the same factor as
-  `charge.evaluate`, unless a measured `capacitance_uF_cm2` is supplied). Example:
-  `DiscElectrode(500, "Pt"), 50 uA, 200 us, rest = -0.5 V, medium="in_vivo"` moves
-  Water window ceiling `245.4 -> 26.92 uA` and compliance polarisation
+  `charge.evaluate`, unless a measured `capacitance_uF_cm2` is supplied) and mark both
+  checks `provisional=True` when Leung's derating is extrapolated below `100 us`.
+  Example: `DiscElectrode(500, "Pt"), 50 uA, 200 us, rest = -0.5 V, medium="in_vivo"`
+  moves Water window ceiling `245.4 -> 26.92 uA` and compliance polarisation
   `0.0204 -> 0.1857 V`.
 - **SS316LVM relative-to-rest window, in-vivo `with_measured_cic`, Weiss CI, and
   `196–199 um` microelectrode boundary (ledger 230):**
@@ -119,7 +123,7 @@ review hardening (ledger 226), and a 3-layer physics, edge-case, and verificatio
     `original.digest_matches`, non-empty/complete `results`, and strict `0 != False` in
     `audit.reproduces`; honoured `SOURCE_DATE_EPOCH` in `audit.record`; normalised `-0.0`
     vs `+0.0` in digests; rejected malformed JSON and overflowing timestamps cleanly;
-    updated `paper.md` branch coverage (`85.8 % -> 85.65 %`, 812/948 points) and
+    updated `paper.md` branch coverage (`85.8 % -> 85.93 %`, 849/988 points) and
     extended `scripts/provenance_audit.py` to check water-window and chronic-threshold
     verification flags.
 - **Adversarial review hardening (ledger 226):**
@@ -155,7 +159,7 @@ review hardening (ledger 226), and a 3-layer physics, edge-case, and verificatio
     fixed its four `mypy` errors, and added `scripts` to CI `ruff` and `mypy` checks (and
     `CONTRIBUTING.md`).
   - Failed `scripts/branch_floor.py` (exit 2) on empty 0-point coverage reports, updated
-    `paper.md` and CI to measured `85.65 %` (`812/948` points), and raised the CI floor
+    `paper.md` and CI to measured `85.93 %` (`849/988` points), and raised the CI floor
     from `84.0 %` to `85.0 %`.
   - Clarified `.github/workflows/mutation.yml` comments; distinguished genuine pytest kills
     (`returncode == 1` or timeout) from exit-code `2/3/4/5` errors and validated
@@ -165,6 +169,19 @@ review hardening (ledger 226), and a 3-layer physics, edge-case, and verificatio
     `monkeypatch.setenv`; reconciled `tests/oracles/drift.py` to strict `>` window exit;
     listed `pillow` in `README.md`; and updated CI `package` to build wheels from unpacked
     sdists with `SetuptoolsDeprecationWarning` as an error.
+- **3-layer audit review hardening (ledger 233):**
+  - Evaluated `relative_to_rest` water windows (`SS316LVM`) directly against `excursion_V`
+    to eliminate floating-point cancellation at arbitrary `resting_potential_V`; handled
+    hyphenated `"in-vivo"` and excluded saline notes in `is_in_vivo_measured`; aligned
+    `_regime_check` prose to the exact `200–300 um` disc boundary (`3.14e-4` to
+    `7.07e-4 cm^2`); clamped noise-scale opposite-sign `V_a` on low-`R_access` traces and
+    rejected boolean arrays in `transient.py`; filtered finite rows in
+    `FEMField.interpolate_V`, rejected extra non-empty columns in FEM and batch CSVs
+    (keeping empty trailing commas warning-free), and rejected boolean `.npz` `current_uA`;
+    hardened `_material_from_dict`, `_unidentifiable_note` small/large `w/tau` limits,
+    `Interval.from_mean_sd(inf, ...)` (closing ledger 199), `shannon_safe_operating_area`
+    inputs, `verify_transcriptions` decimal/whitespace/empty boundaries, and `ledger_check`
+    annotated/semicolon hash extraction.
 - **Thermal, transient, interval, strength-duration, and defensive guards (ledgers 224–225):**
   - Rejected non-finite `times_s`, `max_cells < 2`, and `NaN` steady-state distances in
     `thermal.py`, and passed post-clamp effective `a / dr` to `resolved_tau(...)`.
