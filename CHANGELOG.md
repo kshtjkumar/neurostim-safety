@@ -4,8 +4,9 @@
 
 Patch release addressing packaging completeness, headless CI reliability, input scalar
 coercion, release documentation, pre-push audit defects (ledgers 207–225), adversarial
-review hardening (ledger 226), and a 3-layer physics, edge-case, and verification audit
-with review hardening and Round-2 polish (ledgers 227–234).
+review hardening (ledger 226), a 3-layer physics, edge-case, and verification audit
+with review hardening and Round-2 polish (ledgers 227–234), and final cross-surface
+debate blockers (ledger 235).
 
 ### Computed safety numbers and verdicts that move
 
@@ -194,6 +195,25 @@ with review hardening and Round-2 polish (ledgers 227–234).
     header commas and blank rows cleanly in `read_batch_csv`, enforced strict
     `bool`/`str`/`enum` validation across `Material` dataclasses, and formatted signed
     excursion from rest for `relative_to_rest` windows (`SS316LVM`) in PDF reports.
+- **Final cross-surface I/O, PDF, and visualisation hardening (ledger 235):**
+  - Rejected whitespace-colliding duplicate columns and interior blank header names in
+    `read_batch_csv` and `assess_batch` (`io/tabular.py`).
+  - Formatted return-phase-binding compliance breakdowns in PDF reports (`io/report.py`)
+    so ohmic, overshoot polarisation, counter overshoot polarisation, and return DC offset
+    sum to `required_V`, and qualified the PDF `Charge density` row by binding phase for
+    unbalanced biphasic protocols.
+  - Rendered `material_comparison` bars (`viz/plots.py`) in neutral `NOT_EVALUATED` grey
+    with `'..'` hatching on monophasic/zero-recovery protocols, and expressed over-recovery
+    (`r_a > 1`) limits in effective leading-phase charge density (`cic_limit / used_scale`)
+    instead of inflating published CIC constants.
+  - Enforced pre-cast real-dtype and scalar guards across `io/fem.py` (`load_field`,
+    `interpolate_V`, `gradient_magnitude_V_per_m`, `compare_with_point_source`) and
+    filtered non-finite distances before selecting the mid-field scale band in
+    `compare_with_point_source`.
+  - Fixed stale `no_safe_amplitude_note` references in `examples/worked_example.py` and
+    `neurostim/sensitivity.py`, propagated `< 100 us` asymmetric return-phase in-vivo
+    `derating_provisional` across CIC, water window, compliance, `describe()`, and PDF
+    rows/provenance, and synced measured branch-point coverage to `86.55 %` (`927/1071`).
 - **Thermal, transient, interval, strength-duration, and defensive guards (ledgers 224–225):**
   - Rejected non-finite `times_s`, `max_cells < 2`, and `NaN` steady-state distances in
     `thermal.py`, and passed post-clamp effective `a / dr` to `resolved_tau(...)`.
