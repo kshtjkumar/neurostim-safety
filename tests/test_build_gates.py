@@ -1183,9 +1183,9 @@ class TestTheLicenceIsTheOneTheMetadataDeclares:
 
 class TestTheCitationHasNoPlaceholders:
     """Ledger 180 (Phase 7 review S6) and G8. CITATION.cff named "neurostim-safety
-    contributors" and a https://github.com/example/ repository. The author is the user's:
-    Kshitij Kumar, Indian Institute of Technology Kanpur. ORCID, repository URL, DOI and
-    release date are intentionally absent -- none exists yet -- rather than invented."""
+    contributors" and a https://github.com/example/ repository. The author is Kshitij
+    Kumar, Indian Institute of Technology Kanpur, with verified ORCID. DOI and release
+    date remain absent until archived."""
 
     @staticmethod
     def _text() -> str:
@@ -1202,7 +1202,7 @@ class TestTheCitationHasNoPlaceholders:
             assert placeholder not in text, placeholder
         keys = {line.split(":")[0] for line in text.splitlines() if line and line[0].isalpha()}
         assert not keys & {"doi", "date-released", "url"}
-        assert "orcid" not in text.lower() or "intentionally absent" in text
+        assert "orcid: https://orcid.org/0009-0005-4185-7822\n" in text
 
     def test_the_repository_is_the_published_one(self) -> None:
         # Added when the repository was published; the only identifier that now exists.
@@ -1226,9 +1226,9 @@ class TestTheCodeOfConductNamesItsContact:
 
 
 class TestThePaper:
-    """C7.5. The JOSS paper: the author block the user gave, a bibliography of exactly the
-    sources cited (each with a DOI, verified before it was written), and the limitations
-    the record holds open. ORCID, repository URL and DOI are intentionally absent."""
+    """C7.5. The JOSS paper: the author block with verified ORCID, a bibliography of
+    exactly the sources cited (each with a DOI, verified before it was written), and the
+    limitations the record holds open."""
 
     @staticmethod
     def _paper() -> str:
@@ -1246,7 +1246,7 @@ class TestThePaper:
         assert "  - name: Kshitij Kumar\n    affiliation: 1\n    corresponding: true\n" in front
         assert "  - name: Indian Institute of Technology Kanpur, India\n    index: 1\n" in front
         assert "bibliography: paper.bib" in front
-        assert "orcid" not in front.lower()
+        assert "orcid: 0009-0005-4185-7822\n" in front
 
     def test_the_bibliography_is_exactly_what_is_cited(self) -> None:
         import re

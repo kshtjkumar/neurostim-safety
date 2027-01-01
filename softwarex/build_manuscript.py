@@ -190,6 +190,7 @@ def build_pdf(parts, target: Path) -> None:
         out = []
         for style, chunk in inline_runs(text):
             chunk = escape(chunk)
+            chunk = chunk.replace("₂", "<sub>2</sub>").replace("₅", "<sub>5</sub>")
             if style == "author":
                 out.append(f'<font backColor="#FFF3A0">{chunk}</font>')
             elif style == "code":

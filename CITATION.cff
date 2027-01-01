@@ -6,13 +6,13 @@ message: >-
   package carries its own citation, retrievable with
   neurostim.bibliography().
 type: software
-# ORCID, DOI and release date are intentionally absent: none has been assigned, and
-# none is invented (ledger 180). Add them here when they exist.
+# DOI and release date are intentionally absent until archived (ledger 180).
 repository-code: https://github.com/kshtjkumar/neurostim-safety
 authors:
   - given-names: Kshitij
     family-names: Kumar
     affiliation: Indian Institute of Technology Kanpur, India
+    orcid: https://orcid.org/0009-0005-4185-7822
 abstract: >-
   Electrode safety and stimulation modelling for neural interfaces. Every
   literature-derived constant carries its primary source and the conditions

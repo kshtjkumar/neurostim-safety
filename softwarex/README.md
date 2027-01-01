@@ -1,18 +1,18 @@
-# SoftwareX submission materials
+# SoftwareX submission materials (`v0.16.1`)
 
-Working materials for the SoftwareX Original Software Publication describing this
-package. **Nothing here has been submitted.**
+Submission-ready materials for the SoftwareX Original Software Publication describing
+`neurostim-safety` (`v0.16.1`). **Not yet submitted to Editorial Manager.**
 
 | File | Contents |
 |---|---|
-| `manuscript_draft.docx` | **Editable** draft on Elsevier's template, with Figs. 1-2 embedded and `[AUTHOR]` markers highlighted. Rewrite here. |
-| `manuscript_draft.pdf` | The same draft for reading. |
-| `build_manuscript.py` | Rebuilds the .docx and .pdf from `manuscript_draft.md` (needs python-docx, reportlab, and the template downloaded next to it). |
-| `manuscript_draft.md` | Draft in the SoftwareX template's section order, with `[AUTHOR: ...]` markers. Produced with generative AI (Claude, Anthropic) for the author to rewrite; see its AI declaration. |
-| `SUBMISSION_CHECKLIST.md` | What must be done before submitting. |
-| `cover_letter_draft.md` | Cover-letter points. |
-| `figures/make_figures.py` | Regenerates Fig. 1 (architecture) and Fig. 2 (the package's own output for a DBS 3389 contact). Run with the package installed: `cd softwarex/figures && python make_figures.py`. |
-| `figures/*.svg, *.pdf, *.tiff` | The figures (183 mm; TIFF at 600 dpi). |
+| `manuscript_draft.docx` | Submission-ready Word manuscript on Elsevier's official v6 template (`softwarex-osp-template.docx`), with Figs. 1–2 embedded and `C1`–`C8` metadata populated. |
+| `manuscript_draft.pdf` | Readable PDF build of the finalized manuscript. |
+| `manuscript_draft.md` | Canonical Markdown source synced to `v0.16.1` (all 19 references verified against Crossref, author affiliation, email, and ORCID included). |
+| `build_manuscript.py` | Rebuilds `manuscript_draft.docx` and `manuscript_draft.pdf` from `manuscript_draft.md` (uses `python-docx`, `reportlab`, and `softwarex-osp-template.docx`). |
+| `cover_letter_draft.md` | Finalized cover letter ready to paste into Editorial Manager. |
+| `SUBMISSION_CHECKLIST.md` | Completed pre-submission checks and remaining upload steps. |
+| `figures/make_figures.py` | Regenerates Fig. 1 (architecture) and Fig. 2 (`v0.16.1` DBS 3389 in-vivo summary). Run: `cd softwarex/figures && python make_figures.py`. |
+| `figures/*.svg, *.pdf, *.tiff, *.png` | Regenerated `v0.16.1` figures (183 mm; LZW RGB TIFF at 600 dpi). |
 
-The official template is Elsevier's:
+Official Elsevier template:
 https://legacyfileshare.elsevier.com/promis_misc/softwarex-osp-template.docx
