@@ -1,4 +1,4 @@
-include LICENSE README.md CITATION.cff CHANGELOG.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CODE_MISTAKES_LOG.md paper.md paper.bib .gitignore
+include LICENSE Licence.txt README.md CITATION.cff CHANGELOG.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CODE_MISTAKES_LOG.md paper.md paper.bib .gitignore
 include neurostim/py.typed
 recursive-include tests *.py *.json
 recursive-include scripts *.py

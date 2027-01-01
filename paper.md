@@ -15,7 +15,7 @@ authors:
 affiliations:
   - name: Indian Institute of Technology Kanpur, India
     index: 1
-date: 28 September 2026
+date: 2 January 2027
 bibliography: paper.bib
 ---
 
@@ -121,16 +121,15 @@ published ones, with their known weaknesses:
 
 # AI usage disclosure
 
-Generative AI was used extensively in this work. Claude (Anthropic; models Claude Opus 5
-and Claude Opus 5.5, run through the Claude Code command-line tool) carried out the
-pre-publication audit and most of the subsequent changes: it read the package and its
-primary sources, logged the defects in `CODE_MISTAKES_LOG.md`, planned and wrote the
-fixes, wrote most of the test suite, the mutation harness and the continuous-integration
-configuration, reviewed each phase in separate AI sessions, and drafted the
-documentation and this manuscript. Every AI-assisted commit carries a `Co-Authored-By:
-Claude` trailer, and the audit trail (`docs/audit/`) records each finding, decision and
-review. Modelling and source choices that the literature did not settle were made by the
-author, and are recorded in the fix plan.
+Generative AI was used extensively in this work. Claude (Anthropic; Claude Opus 5
+and Opus 5.5) and Gemini (Google Antigravity) carried out the pre-publication audit,
+independent verification passes, and most of the subsequent changes: reading the package
+and primary sources, logging defects in `CODE_MISTAKES_LOG.md`, planning and writing
+fixes, tests, the mutation harness and CI configuration, and drafting documentation and
+this manuscript. Every AI-assisted commit carries a `Co-Authored-By: Claude` trailer,
+and `docs/audit/` records each finding, decision and review. Modelling and source
+choices not settled by the literature were made by the author and recorded in the fix
+plan.
 
 The author reviewed, modified and validated all AI-generated code, documentation and
 text, and takes full responsibility for the content.

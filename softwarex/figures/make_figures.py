@@ -1,12 +1,13 @@
-"""SoftwareX figures for neurostim-safety.
+"""SoftwareX / preprint figures for neurostim-safety.
 
-Figure 1 (schematic): sourced inputs -> nine checks -> one floored, traceable limit
-(or a refusal) -> every output renders the same assessment.
+Figure 1 (schematic): sourced inputs -> nine checks (+ optional counter check) -> one
+floored, traceable limit (or a refusal) -> every output renders the same assessment.
 Figure 2 (quantitative): the package's own safety_summary for a Medtronic 3389-style
 DBS contact, 3 mA x 60 us per phase at 130 Hz, in vivo.
 
 Run with the package's environment:  python make_figures.py
-Writes SVG + PDF + TIFF (600 dpi) next to this script; opens nothing.
+Writes deterministic SVG + PDF + 600-dpi RGB LZW TIFF (via save_publication) plus 300-dpi
+PNG next to this script; opens nothing.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ from pathlib import Path
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+
+from neurostim.viz.style import save_publication
 
 OUT = Path(__file__).resolve().parent
 MM = 1 / 25.4
@@ -36,11 +39,14 @@ SUPPORT, SUPPORT_EDGE = "#F3F0F7", "#6B5B8A"
 
 
 def save(fig, name: str) -> None:
-    fig.savefig(OUT / f"{name}.svg", bbox_inches="tight")
-    fig.savefig(OUT / f"{name}.pdf", bbox_inches="tight")
-    fig.savefig(OUT / f"{name}.tiff", dpi=600, bbox_inches="tight",
-                pil_kwargs={"compression": "tiff_lzw"})
-    fig.savefig(OUT / f"{name}.png", dpi=300, bbox_inches="tight")  # for the .docx/.pdf
+    save_publication(
+        fig,
+        OUT / name,
+        formats=("svg", "pdf", "tiff"),
+        dpi=600,
+        close=False,
+    )
+    fig.savefig(OUT / f"{name}.png", dpi=300, bbox_inches="tight")  # for .docx/.pdf embedding
     plt.close(fig)
 
 
@@ -59,16 +65,16 @@ def arrow(ax, x0, y0, x1, y1, color="#444444"):
 
 
 def figure_1() -> None:
-    fig = plt.figure(figsize=(183 * MM, 78 * MM))
+    fig = plt.figure(figsize=(180 * MM, 78 * MM))
     ax = fig.add_axes([0, 0, 1, 1])
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
     ax.axis("off")
 
     box(ax, 0.01, 0.42, 0.19, 0.54, "Inputs",
-        ["Electrode geometry", "(disc, ring, band, microwire,", "rectangle, sphere, array)",
-         "Material (9 built in, or", "a user-measured CIC)", "Protocol: current, pulse",
-         "width per phase, rate, train,", "duty, charge recovery",
+        ["Electrode geometry (7 types:", "disc, ring, band, microwire,", "rectangle, sphere, hemisphere)",
+         "Material (9 built in, or", "user-measured CIC)", "Protocol: current, waveform,",
+         "pulse width/phase, rate,", "train, duty, charge recovery",
          "Settings: medium, k, policy,", "compliance, counter electrode"],
         NEUTRAL, NEUTRAL_EDGE)
 
@@ -94,13 +100,13 @@ def figure_1() -> None:
          "Batch CSV and sweeps", "Figures (SVG/PDF/TIFF)", "Desktop GUI (PyQt6)"],
         NEUTRAL, NEUTRAL_EDGE)
 
-    box(ax, 0.10, 0.03, 0.80, 0.27, "Supporting layers",
-        ["Literature data modules: every constant carries its primary source, page and "
-         "measurement conditions (pulse width, polarity, electrolyte, area basis)",
+    box(ax, 0.04, 0.03, 0.92, 0.27, "Supporting layers",
+        ["Literature data modules: constants carry primary or flagged secondary source, "
+         "page and measurement conditions (pulse width, polarity, medium, area basis)",
          "Models: Pennes bioheat (steady and transient), access resistance, "
          "strength-duration fits with intervals, current-distance activation",
          "Uncertainty: outward-rounded interval arithmetic   |   "
-         "FEM import for external field solutions"],
+         "ElectrodeArray field superposition & FEM import"],
         SUPPORT, SUPPORT_EDGE)
 
     y = 0.69
