@@ -493,8 +493,10 @@ def build_pdf(parts: list[tuple[str, object]], target: Path) -> None:
             story.append(Paragraph(markup(str(payload)), styles[kind]))
         elif kind == "p":
             txt = str(payload)
-            style_obj = ref_style if REF_LINE.match(txt) else body
-            story.append(Paragraph(markup(txt), style_obj))
+            if REF_LINE.match(txt):
+                story.append(KeepTogether([Paragraph(markup(txt), ref_style)]))
+            else:
+                story.append(Paragraph(markup(txt), body))
         elif kind == "ul":
             for item in payload:  # type: ignore[union-attr]
                 story.append(Paragraph(markup(str(item)), bullet_style, bulletText="•"))
