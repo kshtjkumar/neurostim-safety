@@ -5,7 +5,7 @@
 Patch release addressing packaging completeness, headless CI reliability, input scalar
 coercion, release documentation, pre-push audit defects (ledgers 207–225), adversarial
 review hardening (ledger 226), and a 3-layer physics, edge-case, and verification audit
-with review hardening (ledgers 227–233).
+with review hardening and Round-2 polish (ledgers 227–234).
 
 ### Computed safety numbers and verdicts that move
 
@@ -27,7 +27,7 @@ with review hardening (ledgers 227–233).
   resting_potential_V=0.6)` moves `10000 -> 5000 uC/cm^2` (`5000 -> 2500 uC/cm^2`
   unbiased at `0 V`); `max_charge_density_in_window_uC_cm2("SIROF", anodic_first=True,
   resting_potential_V=0.0)` moves `5000 -> 3333.3 uC/cm^2`; `DiscElectrode(50, "SIROF")`
-  at `400 us, rest = -0.58 V` moves Water window ceiling `8.181 -> 4.090 uA`;
+  at `400 us, rest = -0.58 V` moves Water window ceiling `8.181 -> 4.091 uA`;
   `DiscElectrode(500, "SIROF")` at `500 uA, 50 us` moves `required_compliance_V`
   `1.4301 -> 1.4316 V` and `peak_electrode_potential_V` `-0.001528 -> -0.003056 V`.
 - **In-vivo water-window and compliance interfacial capacitance (ledgers 229, 233):**
@@ -36,7 +36,7 @@ with review hardening (ledgers 227–233).
   `charge.evaluate`, unless a measured `capacitance_uF_cm2` is supplied) and mark both
   checks `provisional=True` when Leung's derating is extrapolated below `100 us`.
   Example: `DiscElectrode(500, "Pt"), 50 uA, 200 us, rest = -0.5 V, medium="in_vivo"`
-  moves Water window ceiling `245.4 -> 26.92 uA` and compliance polarisation
+  moves Water window ceiling `245.44 -> 26.93 uA` and compliance polarisation
   `0.0204 -> 0.1857 V`.
 - **SS316LVM relative-to-rest window, in-vivo `with_measured_cic`, Weiss CI, and
   `196–199 um` microelectrode boundary (ledger 230):**
@@ -123,7 +123,8 @@ with review hardening (ledgers 227–233).
     `original.digest_matches`, non-empty/complete `results`, and strict `0 != False` in
     `audit.reproduces`; honoured `SOURCE_DATE_EPOCH` in `audit.record`; normalised `-0.0`
     vs `+0.0` in digests; rejected malformed JSON and overflowing timestamps cleanly;
-    updated `paper.md` branch coverage (`85.8 % -> 85.93 %`, 849/988 points) and
+    synced `paper.md` branch-point coverage (`84.77 %`, subsequently raised to `86.18 %`,
+    898/1042 points by ledger 234) and
     extended `scripts/provenance_audit.py` to check water-window and chronic-threshold
     verification flags.
 - **Adversarial review hardening (ledger 226):**
@@ -159,7 +160,7 @@ with review hardening (ledgers 227–233).
     fixed its four `mypy` errors, and added `scripts` to CI `ruff` and `mypy` checks (and
     `CONTRIBUTING.md`).
   - Failed `scripts/branch_floor.py` (exit 2) on empty 0-point coverage reports, updated
-    `paper.md` and CI to measured `85.93 %` (`849/988` points), and raised the CI floor
+    `paper.md` and CI to measured `86.18 %` (`898/1042` points), and raised the CI floor
     from `84.0 %` to `85.0 %`.
   - Clarified `.github/workflows/mutation.yml` comments; distinguished genuine pytest kills
     (`returncode == 1` or timeout) from exit-code `2/3/4/5` errors and validated
@@ -182,6 +183,17 @@ with review hardening (ledgers 227–233).
     `Interval.from_mean_sd(inf, ...)` (closing ledger 199), `shannon_safe_operating_area`
     inputs, `verify_transcriptions` decimal/whitespace/empty boundaries, and `ledger_check`
     annotated/semicolon hash extraction.
+- **Round-2 re-audit minor polish (ledger 234):**
+  - Restored 1-D `np.ndarray` support for `shannon_safe_operating_area(charge_range_uC=...)`
+    and restricted `_coerce_positive_1d` and `FEMField` to real numeric dtypes; prevented
+    figure leaks on invalid args or mid-panel failures in `material_comparison`,
+    `safety_summary`, `save_publication(close=True)`, and GUI `export_figure`; rejected
+    bare string `formats` and `dpi < 1` in `viz/style.py`.
+  - Lifted `csv.field_size_limit` temporarily during CSV pre-checks (`>= 128 KiB` cells),
+    added multi-char regex `sep` extra-column checks in `io/fem.py`, handled trailing
+    header commas and blank rows cleanly in `read_batch_csv`, enforced strict
+    `bool`/`str`/`enum` validation across `Material` dataclasses, and formatted signed
+    excursion from rest for `relative_to_rest` windows (`SS316LVM`) in PDF reports.
 - **Thermal, transient, interval, strength-duration, and defensive guards (ledgers 224–225):**
   - Rejected non-finite `times_s`, `max_cells < 2`, and `NaN` steady-state distances in
     `thermal.py`, and passed post-clamp effective `a / dr` to `resolved_tau(...)`.
