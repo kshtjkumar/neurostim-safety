@@ -617,14 +617,24 @@ class ComplianceResult:
             )
         if self.lead_resistance_ohm:
             lines.append(f"  lead R        {self.lead_resistance_ohm:.0f} ohm")
+        if self.capacitance_provisional and self.derating_provisional:
+            pol_note = (
+                " PROVISIONAL (C_eff from unverified CIC; "
+                "in-vivo derating extrapolated below 100 us)"
+            )
+        elif self.capacitance_provisional:
+            pol_note = (
+                " PROVISIONAL (C_eff derived from an unverified charge-injection limit)"
+            )
+        elif self.derating_provisional:
+            pol_note = (
+                " PROVISIONAL (in-vivo C_eff derating extrapolated below 100 us)"
+            )
+        else:
+            pol_note = ""
         lines += [
             f"  ohmic drop    {self.ohmic_drop_V:.3f} V",
-            f"  polarisation  {self.polarisation_V:.3f} V"
-            + (
-                " PROVISIONAL (C_eff derived from an unverified charge-injection limit)"
-                if self.capacitance_provisional
-                else ""
-            ),
+            f"  polarisation  {self.polarisation_V:.3f} V{pol_note}",
         ]
         if self.counter_modelled:
             lines.append(f"  counter pol.  {self.counter_polarisation_V:.3f} V")
@@ -924,6 +934,15 @@ def evaluate(
         else 0.0
     )
 
+    derating_pw_us = (
+        min(protocol.pulse_width_us, protocol.return_phase_width_us)
+        if (
+            return_factor > 0.0
+            and protocol.return_phase_width_us > 0.0
+            and (overshoot_fraction > 0.0 or offset_on_return)
+        )
+        else protocol.pulse_width_us
+    )
     return ComplianceResult(
         current_uA=protocol.current_uA,
         access_resistance_ohm=access_r,
@@ -966,12 +985,12 @@ def evaluate(
         derating_provisional=(
             (
                 not measured_capacitance
-                and in_vivo_derating_is_provisional(mat, medium, protocol.pulse_width_us)
+                and in_vivo_derating_is_provisional(mat, medium, derating_pw_us)
             )
             or (
                 counter_mat is not None
                 and in_vivo_derating_is_provisional(
-                    counter_mat, medium, protocol.pulse_width_us
+                    counter_mat, medium, derating_pw_us
                 )
             )
         ),

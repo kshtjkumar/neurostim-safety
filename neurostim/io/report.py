@@ -21,7 +21,8 @@ from ..references import cite
 from ..safety import SafetyCalculator
 from ..safety._limits import format_against, format_exceeding, format_limit, format_setting
 from ..safety.assessment import SafetyAssessment, Status
-from ..safety.compliance import ComplianceResult
+from ..safety.charge import charge_density_uC_cm2
+from ..safety.compliance import ComplianceResult, polarisation_V, required_voltage_V
 
 _STATUS_HEX = {
     Status.PASS: "#1a7f37",
@@ -306,18 +307,61 @@ def _required_compliance_text(calc: SafetyCalculator, result: ComplianceResult) 
     if not math.isfinite(result.required_V):
         # A refusal sentence, not a bare "inf V" (ledger 143).
         return result.unbounded_reason
-    text = (
-        f"{result.required_V:.3f} V ({result.ohmic_drop_V:.3f} V ohmic + "
-        f"{result.polarisation_V:.3f} V polarisation"
+    leading_req = required_voltage_V(
+        result.current_uA, **result._leading_terms(offset=True)
     )
-    if result.counter_modelled:
-        text += f" + {result.counter_polarisation_V:.3f} V counter polarisation"
-    if result.offset_factor:
-        phase = "return" if result.offset_on_return else "leading"
-        text += f"; train DC offset {result.offset_V:.3f} V"
+    return_binds = result.has_return_phase and result.return_required_V > leading_req
+    if return_binds:
+        ret_ohmic = (
+            result.current_uA * result.return_current_factor * 1e-6
+        ) * result.total_resistance_ohm
+        overshoot_uC = (
+            result.current_uA * result.pulse_width_us * 1e-6
+        ) * result.overshoot_fraction
+        ret_cap = result.return_capacitance_uF_cm2 or result.capacitance_uF_cm2
+        ret_pol = (
+            polarisation_V(
+                charge_density_uC_cm2(overshoot_uC, result.area_cm2), ret_cap
+            )
+            if overshoot_uC > 0.0
+            else 0.0
+        )
+        text = (
+            f"{result.required_V:.3f} V on return phase "
+            f"({ret_ohmic:.3f} V ohmic + {ret_pol:.3f} V overshoot polarisation"
+        )
         if result.counter_modelled:
-            text += f" + {result.counter_offset_V:.3f} V counter"
-        text += f" on the {phase} phase"
+            ret_counter_cap = (
+                result.counter_return_capacitance_uF_cm2
+                or result.counter_capacitance_uF_cm2
+            )
+            ret_counter_pol = (
+                polarisation_V(
+                    charge_density_uC_cm2(overshoot_uC, result.counter_area_cm2),
+                    ret_counter_cap,
+                )
+                if overshoot_uC > 0.0
+                else 0.0
+            )
+            text += f" + {ret_counter_pol:.3f} V counter overshoot polarisation"
+        if result.offset_factor and result.offset_on_return:
+            text += f"; train DC offset {result.offset_V:.3f} V"
+            if result.counter_modelled:
+                text += f" + {result.counter_offset_V:.3f} V counter"
+            text += " on the return phase"
+    else:
+        text = (
+            f"{result.required_V:.3f} V ({result.ohmic_drop_V:.3f} V ohmic + "
+            f"{result.polarisation_V:.3f} V polarisation"
+        )
+        if result.counter_modelled:
+            text += f" + {result.counter_polarisation_V:.3f} V counter polarisation"
+        if result.offset_factor:
+            phase = "return" if result.offset_on_return else "leading"
+            text += f"; train DC offset {result.offset_V:.3f} V"
+            if result.counter_modelled:
+                text += f" + {result.counter_offset_V:.3f} V counter"
+            text += f" on the {phase} phase"
     if result.counter_modelled:
         return f"{text}; counter electrode at {calc.counter_separation_um:g} um)"
     return f"{text}; monopolar single-interface budget assumed)"
@@ -523,10 +567,32 @@ def _computed_rows(
             peak_text += (
                 f" (return peak {assessment.water_window.return_peak_potential_V:+.3f} V)"
             )
+    if calc.p.is_charge_balanced or calc.p.waveform == "monophasic":
+        density_row_text = f"{density_text} &micro;C/cm&sup2; per phase"
+    elif calc.p.recovered_fraction == 0.0:
+        density_row_text = (
+            f"{density_text} &micro;C/cm&sup2; (leading phase; 0% charge recovery)"
+        )
+    else:
+        lead_pol = "anodic-first" if calc.p.anodic_first else "cathodic-first"
+        return_bound_cic = (
+            calc.p.recovered_fraction > 1.0 and charge.polarity != lead_pol
+        )
+        if return_bound_cic:
+            density_row_text = (
+                f"{density_text} &micro;C/cm&sup2; on binding return phase "
+                f"(leading phase {calc.charge_density:.4g} &micro;C/cm&sup2;)"
+            )
+        else:
+            ret_density = calc.charge_density * calc.p.recovered_fraction
+            density_row_text = (
+                f"{density_text} &micro;C/cm&sup2; on leading phase "
+                f"(return phase {ret_density:.4g} &micro;C/cm&sup2;)"
+            )
     rows: list[tuple[str, str]] = [
         (
             "Charge density",
-            f"{density_text} &micro;C/cm&sup2; per phase",
+            density_row_text,
         ),
         (
             "Shannon k",
@@ -557,8 +623,14 @@ def _computed_rows(
         ),
     ]
     marked = {
-        "Peak electrode potential": assessment.water_window.capacitance_provisional,
-        "Required compliance": assessment.compliance.capacitance_provisional,
+        "Peak electrode potential": (
+            assessment.water_window.capacitance_provisional
+            or assessment.water_window.derating_provisional
+        ),
+        "Required compliance": (
+            assessment.compliance.capacitance_provisional
+            or assessment.compliance.derating_provisional
+        ),
     }
     return [
         (label, f"{value} PROVISIONAL" if marked.get(label) else value)
@@ -583,6 +655,8 @@ def _provenance_rows(
             # The limits are the source's; the headroom beside them came off the user's
             # unverified CIC through C_eff (ledger 60).
             window += "; the excursion within it uses C_eff from an unverified CIC"
+        if assessment.water_window.derating_provisional:
+            window += "; in-vivo C_eff derating extrapolated below 100 us (PROVISIONAL)"
         prov.append(("Water window", _xml_escape(window)))
     else:
         prov.append(

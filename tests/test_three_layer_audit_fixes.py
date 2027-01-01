@@ -1490,5 +1490,357 @@ class TestRound2PolishFixes:
         assert "return excursion +0.153 V" in text_big
 
 
+class TestFinalDebateFixes:
+    """Regression tests for final 5-agent debate findings C1-C7 (ledger 235)."""
+
+    def test_c1_whitespace_duplicate_columns_rejected(self, tmp_path: Path) -> None:
+        """C1: Stripped-key collisions in CSV headers and assess_batch mappings raise/ERROR."""
+        dup_csv = tmp_path / "dup_ws.csv"
+        dup_csv.write_text(
+            "shape,diameter_um,material,current_uA, current_uA ,pulse_width_us,"
+            "frequency_hz,train_duration_s\n"
+            "disc,500,Pt,5000,50,200,130,1\n"
+        )
+        with pytest.raises(ValueError, match="duplicate column"):
+            read_batch_csv(dup_csv)
+
+        blank_hdr = tmp_path / "blank_hdr.csv"
+        blank_hdr.write_text(
+            "shape,,diameter_um,material,current_uA,pulse_width_us,frequency_hz,train_duration_s\n"
+            "disc,,500,Pt,80,200,130,1\n"
+        )
+        with pytest.raises(ValueError, match="blank column name"):
+            read_batch_csv(blank_hdr)
+
+        base_row = {
+            "shape": "disc",
+            "diameter_um": 500,
+            "material": "Pt",
+            "current_uA": 5000,
+            " current_uA ": 50,
+            "pulse_width_us": 200,
+            "frequency_hz": 130,
+            "train_duration_s": 1,
+        }
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            frame = assess_batch([base_row])
+        assert frame.iloc[0]["status"] == "ERROR"
+        assert "duplicate column" in str(frame.iloc[0]["error"])
+        assert caught
+
+        with pytest.raises(ValueError, match="duplicate column"):
+            assess_batch([base_row], stop_on_error=True)
+
+        # Colliding label keys fall back to numeric index and still ERROR.
+        lbl_row = {**base_row, "label": "a", " label ": "b"}
+        lbl_row.pop(" current_uA ")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            frame_lbl = assess_batch([lbl_row])
+        assert frame_lbl.iloc[0]["status"] == "ERROR"
+        assert frame_lbl.iloc[0]["label"] == 0
+
+        # Blank-value empty key is ignored; non-blank empty key fails as unrecognised.
+        ok_trailing = {
+            "shape": "disc",
+            "diameter_um": 500,
+            "material": "Pt",
+            "current_uA": 80,
+            "pulse_width_us": 200,
+            "frequency_hz": 130,
+            "train_duration_s": 1,
+            "   ": "",
+        }
+        assert assess_batch([ok_trailing], stop_on_error=True).iloc[0]["status"] != "ERROR"
+        bad_empty = {**ok_trailing, "   ": "stray"}
+        with pytest.raises(ValueError, match="unrecognised column"):
+            assess_batch([bad_empty], stop_on_error=True)
+
+    def test_c2_and_c4_pdf_return_binding_compliance_and_phase_charge_density(self) -> None:
+        """C2: Return-binding compliance row adds up. C4: PDF charge density names phase."""
+        import re
+
+        from neurostim.electrodes import electrode as get_electrode
+        from neurostim.io.report import _computed_rows, _required_compliance_text
+
+        # Monopolar return-binding case: r = 0.2 -> 5x ohmic on return phase.
+        calc_ret = SafetyCalculator(
+            get_electrode("dbs_3389"),
+            StimProtocol(1000.0, 90.0, 130.0, 1.0, return_phase_ratio=0.2),
+            compliance_V=10.0,
+        )
+        res_ret = calc_ret.assess().compliance
+        txt_ret = _required_compliance_text(calc_ret, res_ret)
+        assert "on return phase" in txt_ret
+        m = re.match(
+            r"([\d.]+) V on return phase \(([\d.]+) V ohmic \+ ([\d.]+) V overshoot polarisation",
+            txt_ret,
+        )
+        assert m is not None, txt_ret
+        total_v, ohmic_v, pol_v = (float(m.group(i)) for i in (1, 2, 3))
+        assert total_v == pytest.approx(res_ret.required_V, abs=0.0015)
+        assert ohmic_v + pol_v == pytest.approx(total_v, abs=0.002)
+
+        # Counter-modelled return-binding with zero overshoot.
+        calc_ret_ctr = SafetyCalculator(
+            DiscElectrode(500.0, "Pt"),
+            StimProtocol(200.0, 200.0, 130.0, 1.0, return_phase_ratio=0.2),
+            compliance_V=10.0,
+            counter_electrode=DiscElectrode(600.0, "Pt"),
+            counter_separation_um=2000.0,
+        )
+        res_ret_ctr = calc_ret_ctr.assess().compliance
+        txt_ret_ctr = _required_compliance_text(calc_ret_ctr, res_ret_ctr)
+        assert "on return phase" in txt_ret_ctr
+        assert "0.000 V counter overshoot polarisation" in txt_ret_ctr
+
+        # Counter-modelled return-binding with overshoot AND return train DC offset.
+        calc_over_ctr = SafetyCalculator(
+            DiscElectrode(500.0, "Pt"),
+            StimProtocol(
+                200.0,
+                200.0,
+                100.0,
+                0.05,
+                charge_recovery_ratio=2.0,
+                return_phase_ratio=0.5,
+            ),
+            compliance_V=10.0,
+            counter_electrode=DiscElectrode(600.0, "Pt"),
+            counter_separation_um=2000.0,
+        )
+        res_over_ctr = calc_over_ctr.assess().compliance
+        txt_over_ctr = _required_compliance_text(calc_over_ctr, res_over_ctr)
+        assert "on return phase" in txt_over_ctr
+        assert "counter overshoot polarisation" in txt_over_ctr
+        assert "train DC offset" in txt_over_ctr
+        assert "on the return phase" in txt_over_ctr
+        nums = [float(x) for x in re.findall(r"(\d+\.\d{3}) V", txt_over_ctr)]
+        # nums: [required_V, ret_ohmic, ret_pol, ret_counter_pol, offset_V, counter_offset_V]
+        assert len(nums) == 6, (nums, txt_over_ctr)
+        assert sum(nums[1:]) == pytest.approx(nums[0], abs=0.003)
+
+        # C4: Charge density row distinguishes balanced, 0% recovery, return-binding, leading.
+        c_bal = SafetyCalculator(
+            DiscElectrode(500.0, "Pt"), StimProtocol(80.0, 200.0, 130.0, 1.0)
+        )
+        assert "per phase" in dict(_computed_rows(c_bal, c_bal.assess()))["Charge density"]
+
+        c_zero = SafetyCalculator(
+            DiscElectrode(500.0, "Pt"),
+            StimProtocol(80.0, 200.0, 130.0, 1.0, charge_recovery_ratio=0.0),
+        )
+        assert "0% charge recovery" in dict(_computed_rows(c_zero, c_zero.assess()))[
+            "Charge density"
+        ]
+
+        # Cathodic-first Pt with r_a = 3.0 -> return anodic phase (50 uC/cm^2) binds.
+        c_ret_cic = SafetyCalculator(
+            DiscElectrode(500.0, "Pt"),
+            StimProtocol(80.0, 200.0, 130.0, 1.0, charge_recovery_ratio=3.0),
+        )
+        row_ret = dict(_computed_rows(c_ret_cic, c_ret_cic.assess()))["Charge density"]
+        assert "on binding return phase" in row_ret
+        assert "leading phase" in row_ret
+
+        # Under-recovery (r_a = 0.5) -> leading phase binds.
+        c_under = SafetyCalculator(
+            DiscElectrode(500.0, "Pt"),
+            StimProtocol(80.0, 200.0, 130.0, 1.0, charge_recovery_ratio=0.5),
+        )
+        row_under = dict(_computed_rows(c_under, c_under.assess()))["Charge density"]
+        assert "on leading phase" in row_under
+        assert "return phase" in row_under
+
+    def test_c3_material_comparison_zero_recovery_and_over_recovery(self) -> None:
+        """C3: Zero-recovery renders NOT_EVALUATED grey; over-recovery never inflates CIC."""
+        elec = DiscElectrode(500.0, "Pt")
+        expected_grey = plt.matplotlib.colors.to_rgb(style.STATUS_COLOURS["NOT_EVALUATED"])
+
+        for proto in (
+            StimProtocol(80.0, 200.0, 130.0, 1.0, waveform="monophasic"),
+            StimProtocol(80.0, 200.0, 130.0, 1.0, charge_recovery_ratio=0.0),
+        ):
+            ax = plots.material_comparison(elec, proto)
+            assert "not evaluated" in ax.get_title().lower()
+            for bar in ax.patches:
+                assert bar.get_facecolor()[:3] == pytest.approx(expected_grey)
+                assert bar.get_hatch() == ".."
+            plt.close("all")
+
+        # Anodic-first Pt with r_a = 1.5: anodic CIC is 50 uC/cm^2 (must NOT inflate to 75).
+        proto_lead_bind = StimProtocol(
+            50.0, 200.0, 130.0, 1.0, anodic_first=True, charge_recovery_ratio=1.5
+        )
+        ax_over = plots.material_comparison(
+            elec, proto_lead_bind, materials=[get_material("Pt")]
+        )
+        assert ax_over.patches[0].get_width() == pytest.approx(50.0)
+        assert "Effective leading-phase CIC limit" in ax_over.get_xlabel()
+        plt.close("all")
+
+        # Cathodic-first Pt with r_a = 3.0: return anodic (50) binds -> effective 50/3 uC/cm^2.
+        proto_ret_bind = StimProtocol(
+            50.0, 200.0, 130.0, 1.0, anodic_first=False, charge_recovery_ratio=3.0
+        )
+        ax_ret = plots.material_comparison(
+            elec, proto_ret_bind, materials=[get_material("Pt")]
+        )
+        assert ax_ret.patches[0].get_width() == pytest.approx(50.0 / 3.0)
+        plt.close("all")
+
+    def test_c5_fem_precast_dtypes_and_nonfinite_distance_scale_band(
+        self, tmp_path: Path
+    ) -> None:
+        """C5: Pre-cast bool/complex guards in FEM I/O + finite distance band in compare."""
+        from neurostim.io.fem import compare_with_point_source
+        from neurostim.models.field import potential_V
+
+        # .npz bool points_um rejected before float multiplication.
+        npz_bool = tmp_path / "bool_pts.npz"
+        np.savez(
+            npz_bool,
+            points_um=np.array(
+                [[True, False, False], [False, True, False], [False, False, True], [True, True, True]],
+                dtype=bool,
+            ),
+            potential_V=np.array([1.0, 0.5, 0.5, 0.25]),
+        )
+        with pytest.raises(TypeError, match="bool"):
+            load_field(npz_bool)
+
+        # .npz x,y,z,v with bool x alongside float y,z,v rejected before column_stack.
+        npz_xyz_bool = tmp_path / "xyz_bool.npz"
+        np.savez(
+            npz_xyz_bool,
+            x=np.array([True, False, False, True], dtype=bool),
+            y=np.array([0.0, 10.0, 0.0, 10.0]),
+            z=np.array([0.0, 0.0, 10.0, 10.0]),
+            v=np.array([1.0, 0.5, 0.5, 0.25]),
+        )
+        with pytest.raises(TypeError, match="bool"):
+            load_field(npz_xyz_bool)
+
+        # Delimited CSV with boolean column rejected.
+        csv_bool = tmp_path / "bool_v.csv"
+        csv_bool.write_text(
+            "x,y,z,V\n"
+            "0,0,0,True\n"
+            "10,0,0,False\n"
+            "0,10,0,True\n"
+            "0,0,10,False\n"
+        )
+        with pytest.raises(TypeError, match="bool"):
+            load_field(csv_bool)
+
+        # Valid 3-D tetrahedron for interpolate_V / gradient_magnitude_V_per_m guards.
+        valid_field = FEMField(
+            points_um=np.array(
+                [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0], [0.0, 0.0, 100.0]]
+            ),
+            potential_V=np.array([1.0, 0.5, 0.5, 0.5]),
+        )
+        with pytest.raises(TypeError, match="bool"):
+            valid_field.interpolate_V(np.array([[True, False, False]], dtype=bool))
+        with pytest.raises(TypeError, match="real numbers"):
+            valid_field.gradient_magnitude_V_per_m(np.array([[1.0 + 2.0j, 0.0, 0.0]]))
+
+        with pytest.raises(TypeError, match="check_scale"):
+            compare_with_point_source(valid_field, 100.0, check_scale=cast(Any, "yes"))
+        with pytest.raises(TypeError, match="bool"):
+            compare_with_point_source(valid_field, cast(Any, True))
+        with pytest.raises(ValueError, match="current_uA"):
+            compare_with_point_source(valid_field, 0.0)
+        with pytest.raises(ValueError, match="sigma_S_per_m"):
+            compare_with_point_source(valid_field, 100.0, sigma_S_per_m=0.0)
+        with pytest.raises(ValueError, match="min_distance_um"):
+            compare_with_point_source(valid_field, 100.0, min_distance_um=-1.0)
+
+        # 20 near-field points (ratio=1), 10 mid-field points (1000x error),
+        # 5 outer points (ratio=1), PLUS one [inf, 0, 0] row must still catch 1000x error!
+        near_r = np.linspace(2.0, 20.0, 20)
+        mid_r = np.linspace(100.0, 450.0, 10)
+        far_r = np.linspace(1000.0, 1500.0, 5)
+        all_r = np.concatenate([near_r, mid_r, far_r])
+        pts = np.column_stack([all_r, np.zeros_like(all_r), np.zeros_like(all_r)])
+        pts[1, 1] = 1.0
+        pts[2, 2] = 1.0
+        r_true = np.linalg.norm(pts, axis=1)
+        v_true = np.asarray(potential_V(100.0, r_true, 0.35), dtype=float)
+        v_true[20:30] *= 1000.0
+        pts_with_inf = np.vstack([pts, np.array([[math.inf, 0.0, 0.0]])])
+        v_with_inf = np.concatenate([v_true, np.array([0.0])])
+        field_inf = FEMField(points_um=pts_with_inf, potential_V=v_with_inf, current_uA=100.0)
+        with pytest.raises(ValueError, match="far-field FEM/point-source ratio"):
+            compare_with_point_source(field_inf, 100.0, 0.35)
+
+        # When every point above min_distance_um is non-finite, check_scale still fails cleanly.
+        with pytest.raises(ValueError, match="far-field FEM/point-source ratio"):
+            compare_with_point_source(field_inf, 100.0, 0.35, min_distance_um=2000.0)
+
+    def test_c6_worked_example_and_c7_asymmetric_return_derating_provisional(self) -> None:
+        """C6: no_safe_amplitude_note used consistently. C7: <100 us return derating provisional."""
+        from neurostim.io.report import _computed_rows, _provenance_rows
+
+        root = Path(__file__).resolve().parents[1]
+        worked_src = (root / "examples" / "worked_example.py").read_text()
+        sens_src = (root / "neurostim" / "sensitivity.py").read_text()
+        assert "unsafe_at_any_amplitude_note" not in worked_src
+        assert "unsafe_at_any_amplitude_note" not in sens_src
+        assert "no_safe_amplitude_note" in worked_src
+
+        mono = SafetyCalculator(
+            DiscElectrode(500.0, "Pt"),
+            StimProtocol(80.0, 200.0, 130.0, 1.0, waveform="monophasic"),
+        ).assess()
+        assert mono.limiting_current_uA is None
+        assert "no amplitude is safe" in mono.no_safe_amplitude_note()
+
+        # Asymmetric over-recovery: leading 120 us (>=100), return 48 us (<100) in vivo.
+        # Anodic-first Pt at r_a = 1.5 has leading phase bind (50 < 100/1.5) while return
+        # phase is < 100 us -> all three checks must carry derating_provisional = True.
+        calc_asym = SafetyCalculator(
+            DiscElectrode(500.0, "Pt"),
+            StimProtocol(
+                50.0,
+                120.0,
+                130.0,
+                1.0,
+                anodic_first=True,
+                charge_recovery_ratio=1.5,
+                return_phase_ratio=0.4,
+            ),
+            medium="in_vivo",
+            compliance_V=10.0,
+        )
+        ass_asym = calc_asym.assess()
+        assert ass_asym.charge.derating_provisional is True
+        assert ass_asym.water_window.derating_provisional is True
+        assert ass_asym.compliance.derating_provisional is True
+        assert "PROVISIONAL" in ass_asym.water_window.describe()
+        assert "PROVISIONAL" in ass_asym.compliance.describe()
+
+        comp_rows = dict(_computed_rows(calc_asym, ass_asym))
+        assert "PROVISIONAL" in comp_rows["Peak electrode potential"]
+        assert "PROVISIONAL" in comp_rows["Required compliance"]
+        prov_rows = dict(_provenance_rows(calc_asym, ass_asym))
+        assert "PROVISIONAL" in prov_rows["Water window"]
+
+        # Both capacitance_provisional and derating_provisional together in Compliance.describe().
+        unver_pt = with_measured_cic(get_material("Pt"), 100.0)
+        calc_both = SafetyCalculator(
+            DiscElectrode(500.0, "Pt"),
+            StimProtocol(50.0, 50.0, 130.0, 1.0),
+            material=unver_pt,
+            medium="in_vivo",
+            compliance_V=10.0,
+        )
+        comp_both = calc_both.assess().compliance
+        assert comp_both.capacitance_provisional and comp_both.derating_provisional
+        assert "unverified CIC; in-vivo derating extrapolated below 100 us" in comp_both.describe()
+
+
+
 
 

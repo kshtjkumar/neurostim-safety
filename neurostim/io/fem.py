@@ -397,7 +397,7 @@ class FEMField:
         from scipy.interpolate import griddata
         from scipy.spatial import QhullError
 
-        query = np.asarray(query_points_um, dtype=float)
+        query = _as_real_float_array("query_points_um", query_points_um)
         if query.ndim != 2 or query.shape[1] != 3:
             raise ValueError(f"query_points_um must have shape (n, 3), got {query.shape}")
         valid = np.isfinite(self.points_um).all(axis=1) & np.isfinite(self.potential_V)
@@ -447,7 +447,7 @@ class FEMField:
         step = _coerce_float("step_um", step_um)
         if not math.isfinite(step) or step <= 0.0:
             raise ValueError(f"step_um must be finite and > 0, got {step_um!r}")
-        query = np.asarray(query_points_um, dtype=float)
+        query = _as_real_float_array("query_points_um", query_points_um)
         if query.ndim != 2 or query.shape[1] != 3:
             raise ValueError(f"query_points_um must have shape (n, 3), got {query.shape}")
         grads = np.zeros((query.shape[0], 3))
@@ -548,8 +548,8 @@ def load_field(
             if "note" in keys:
                 note = str(data["note"])
             if {"points_um", "potential_V"} <= keys:
-                points = data["points_um"]
-                potential = data["potential_V"]
+                points = _as_real_float_array("points_um", data["points_um"])
+                potential = _as_real_float_array("potential_V", data["potential_V"])
             elif {"x", "y", "z", "v"} <= {k.lower() for k in keys}:
                 lookup: dict[str, str] = {}
                 for k in sorted(keys):
@@ -561,9 +561,12 @@ def load_field(
                             )
                         lookup[kl] = k
                 points = np.column_stack(
-                    [data[lookup["x"]], data[lookup["y"]], data[lookup["z"]]]
+                    [
+                        _as_real_float_array(axis, data[lookup[axis]])
+                        for axis in ("x", "y", "z")
+                    ]
                 )
-                potential = data[lookup["v"]]
+                potential = _as_real_float_array("v", data[lookup["v"]])
             else:
                 raise ValueError(
                     f"{p.name} must contain either 'points_um' and 'potential_V', or "
@@ -585,11 +588,17 @@ def load_field(
                 f"Could not find column(s) for {wanted} in {p.name}. "
                 f"Columns present: {columns}"
             )
+        for col in (resolved["x"], resolved["y"], resolved["z"], v_col):
+            assert col is not None
+            if pd.api.types.is_bool_dtype(frame[col].dtype):
+                raise TypeError(
+                    f"column {col!r} in {p.name} must contain real numbers, not bool"
+                )
         points = frame[[resolved["x"], resolved["y"], resolved["z"]]].to_numpy(float)
         potential = frame[v_col].to_numpy(float)
 
     return FEMField(
-        points_um=np.asarray(points, dtype=float) * scale,
+        points_um=points * scale,
         potential_V=potential,
         source=str(p),
         current_uA=current_uA,
@@ -642,6 +651,26 @@ def compare_with_point_source(
     """
     from ..models.field import potential_V
 
+    if not isinstance(check_scale, bool):
+        raise TypeError(
+            f"check_scale must be a bool, got {type(check_scale).__name__}"
+        )
+    current_uA = _coerce_float("current_uA", current_uA)
+    if not math.isfinite(current_uA) or current_uA == 0.0:
+        raise ValueError(
+            f"current_uA must be finite and non-zero, got {current_uA!r}"
+        )
+    sigma_S_per_m = _coerce_float("sigma_S_per_m", sigma_S_per_m)
+    if not math.isfinite(sigma_S_per_m) or sigma_S_per_m <= 0.0:
+        raise ValueError(
+            f"sigma_S_per_m must be finite and > 0, got {sigma_S_per_m!r}"
+        )
+    min_distance_um = _coerce_float("min_distance_um", min_distance_um)
+    if not math.isfinite(min_distance_um) or min_distance_um < 0.0:
+        raise ValueError(
+            f"min_distance_um must be finite and >= 0, got {min_distance_um!r}"
+        )
+
     # The field was solved at one current; comparing it against a point source at another
     # returned ratios off by their quotient with no complaint (ledger 62/L5).
     if field.current_uA is not None and current_uA != field.current_uA:
@@ -679,10 +708,15 @@ def compare_with_point_source(
         # the boundary -- and falls back to every point when it holds too few.
         distance = table["distance_um"].to_numpy()
         ratios = table["ratio"].to_numpy()
-        top = float(distance.max())
-        band = ratios[(distance >= top / 30.0) & (distance <= top / 3.0)]
+        finite_d = np.isfinite(distance)
+        top = float(distance[finite_d].max()) if finite_d.any() else math.nan
+        band = (
+            ratios[finite_d & (distance >= top / 30.0) & (distance <= top / 3.0)]
+            if math.isfinite(top)
+            else np.empty(0, dtype=float)
+        )
         if np.count_nonzero(np.isfinite(band)) < MIN_BAND_POINTS:
-            band = ratios
+            band = ratios[finite_d]
         median = float(np.nanmedian(band)) if np.isfinite(band).any() else math.nan
         if not (math.isfinite(median) and 1.0 / SCALE_TOLERANCE <= median <= SCALE_TOLERANCE):
             raise ValueError(

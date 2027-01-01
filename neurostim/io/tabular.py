@@ -333,9 +333,27 @@ def assess_batch(
                 raise TypeError(
                     f"batch row {index} must be a mapping, got {type(row).__name__}"
                 )
-            clean = {str(key).strip(): value for key, value in row.items()}
+            by_stripped: dict[str, list[str]] = {}
+            clean: dict[str, Any] = {}
+            for raw_key, value in row.items():
+                raw_str = str(raw_key)
+                stripped = raw_str.strip()
+                if stripped:
+                    by_stripped.setdefault(stripped, []).append(raw_str)
+                if stripped or not _blank(value):
+                    clean[stripped] = value
+            collisions = {
+                k: raw_keys for k, raw_keys in by_stripped.items() if len(raw_keys) > 1
+            }
             raw_label = clean.get("label")
-            label = index if _blank(raw_label) else raw_label
+            label = index if ("label" in collisions or _blank(raw_label)) else raw_label
+            if collisions:
+                dup_desc = ", ".join(
+                    f"{k!r} ({raw_keys!r})" for k, raw_keys in sorted(collisions.items())
+                )
+                raise ValueError(
+                    f"duplicate column(s) after stripping whitespace: {dup_desc}"
+                )
             e_spec = {
                 key: value
                 for key, value in clean.items()
@@ -527,6 +545,22 @@ def read_batch_csv(path: str | Path, **kwargs: Any) -> pd.DataFrame:
                 effective_cols = len(header)
                 while effective_cols > 0 and not header[effective_cols - 1].strip():
                     effective_cols -= 1
+                seen_cols: dict[str, list[str]] = {}
+                for col_idx, raw_col in enumerate(header[:effective_cols], start=1):
+                    stripped_col = raw_col.strip()
+                    if not stripped_col:
+                        raise ValueError(
+                            f"cannot read batch CSV {path}: blank column name at column {col_idx}"
+                        )
+                    seen_cols.setdefault(stripped_col, []).append(raw_col)
+                dup_cols = {k: v for k, v in seen_cols.items() if len(v) > 1}
+                if dup_cols:
+                    raise ValueError(
+                        f"cannot read batch CSV {path}: duplicate column(s) in header: "
+                        + ", ".join(
+                            f"{k!r} ({v!r})" for k, v in sorted(dup_cols.items())
+                        )
+                    )
                 for row_num, row in enumerate(reader, start=2):
                     if not row or all(not cell.strip() for cell in row):
                         continue

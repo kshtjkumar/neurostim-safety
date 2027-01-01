@@ -834,7 +834,7 @@ class TestD20AndD21AuditProvenanceAndPaper:
 
     def test_d21_paper_coverage_and_word_count(self) -> None:
         paper = (Path(__file__).resolve().parents[1] / "paper.md").read_text()
-        assert "86.18 %" in paper
+        assert "86.55 %" in paper
         body = paper.split("---", 2)[2]
         words = len(body.split())
         assert 250 <= words <= 1000

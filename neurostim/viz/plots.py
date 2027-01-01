@@ -752,8 +752,11 @@ def material_comparison(
         m if isinstance(m, Material) else get_material(m)
         for m in (materials if materials is not None else list_materials())
     ]
-    phase_scale = max(1.0, protocol.recovered_fraction)
-    applied = protocol.charge_per_phase_uC * phase_scale / electrode.area_cm2
+    cic_evaluated = (
+        protocol.waveform != "monophasic" and protocol.recovered_fraction > 0.0
+    )
+    over_recovered = protocol.recovered_fraction > 1.0
+    applied = protocol.charge_per_phase_uC / electrode.area_cm2
     evals = [
         _evaluate_cic_for_protocol(
             m,
@@ -769,28 +772,44 @@ def material_comparison(
     apply_style()
     if ax is None:
         _, ax = subplots(width_mm=SINGLE_COLUMN_MM, height_mm=62.0)
+    # Express every material's limit in leading-phase charge density: when r_a > 1,
+    # dividing the binding limit by used_scale gives min(CIC_lead, CIC_ret / r_a),
+    # never inflating a published CIC above its measured value.
     limits = [
-        (res.cic_limit_uC_cm2 * (phase_scale / used_scale))
+        (res.cic_limit_uC_cm2 / used_scale)
         for res, _, used_scale in evals
     ]
     passes_list = [res.passes for res, _, _ in evals]
-    colours = [
-        STATUS_COLOURS["PASS"] if ok else STATUS_COLOURS["FAIL"]
-        for ok in passes_list
-    ]
+    if cic_evaluated:
+        colours = [
+            STATUS_COLOURS["PASS"] if ok else STATUS_COLOURS["FAIL"]
+            for ok in passes_list
+        ]
+    else:
+        colours = [STATUS_COLOURS["NOT_EVALUATED"]] * len(mats)
 
     y = np.arange(len(mats))
     bars = ax.barh(y, limits, color=colours, height=0.62, linewidth=0)
     # A failing bar is hatched as well as red (ledger 56): colour alone does not survive
-    # greyscale printing or a colour-blind reader.
-    for bar, ok in zip(bars, passes_list, strict=True):
-        if not ok:
-            bar.set_hatch("////")
+    # greyscale printing or a colour-blind reader. Un-evaluated protocols (monophasic or
+    # zero charge recovery) are dotted in neutral grey so they never read as PASS.
+    if cic_evaluated:
+        for bar, ok in zip(bars, passes_list, strict=True):
+            if not ok:
+                bar.set_hatch("////")
+                bar.set_edgecolor("white")
+    else:
+        for bar in bars:
+            bar.set_hatch("..")
             bar.set_edgecolor("white")
     # Named in a legend in the lower-right corner, where the short bars leave room: as
     # an annotation it was written across the bottom bar (ledger 166).
-    ax.axvline(applied, color=PALETTE["ink"], linewidth=1.0,
-               label=f"applied {applied:.3g} µC/cm²")
+    ref_label = (
+        f"leading {applied:.3g} µC/cm² (r = {protocol.recovered_fraction:.3g})"
+        if over_recovered
+        else f"applied {applied:.3g} µC/cm²"
+    )
+    ax.axvline(applied, color=PALETTE["ink"], linewidth=1.0, label=ref_label)
     ax.legend(loc="lower right", handlelength=1.4, fontsize=6)
     for i, m in enumerate(mats):
         if not m.cic.verified:
@@ -807,9 +826,16 @@ def material_comparison(
     ax.set_xscale("log")
     ax.set_yticks(y)
     ax.set_yticklabels([m.key for m in mats])
-    ax.set_xlabel("Charge-injection limit (µC/cm²)")
+    ax.set_xlabel(
+        "Effective leading-phase CIC limit (µC/cm²)"
+        if over_recovered
+        else "Charge-injection limit (µC/cm²)"
+    )
     medium_suffix = " (in vivo)" if medium == "in_vivo" else ""
-    ax.set_title(f"Material limits, {policy} policy{medium_suffix}", pad=4)
+    if cic_evaluated:
+        ax.set_title(f"Material limits, {policy} policy{medium_suffix}", pad=4)
+    else:
+        ax.set_title(f"Material limits, {policy}{medium_suffix} (not evaluated)", pad=4)
     ax.invert_yaxis()
     return ax
 

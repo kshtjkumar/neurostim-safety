@@ -145,7 +145,7 @@ def _limit(
 def _refusal(calc: SafetyCalculator) -> str:
     """The assessment's own sentence when no amplitude is safe; empty when one is.
 
-    Read from :meth:`SafetyAssessment.unsafe_at_any_amplitude_note` rather than composed
+    Read from :meth:`SafetyAssessment.no_safe_amplitude_note` rather than composed
     here, so this module cannot disagree with ``describe()``, the JSON, the PDF, the GUI
     and the figure about what it is refusing (ledger 84).
 

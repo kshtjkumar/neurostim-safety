@@ -575,7 +575,12 @@ class WaterWindowResult:
             f"  {'peak headroom' if drift is not None and drift.drifts else 'headroom':<13}"
             f" {self.headroom_V:+.3f} V",
             f"  interface     {self.interface_model}, "
-            f"C_dl = {self.capacitance_uF_cm2:g} uF/cm^2",
+            f"C_dl = {self.capacitance_uF_cm2:g} uF/cm^2"
+            + (
+                " PROVISIONAL (in-vivo derating extrapolated below 100 us)"
+                if self.derating_provisional
+                else ""
+            ),
         ]
         if self.drift is not None and self.drift.drifts:
             lines.append(self.drift.describe())

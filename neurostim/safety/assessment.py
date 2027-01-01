@@ -1281,6 +1281,8 @@ def _evaluate_cic_for_protocol(
             else other_note
         )
         binding = replace(binding, condition_warning=merged_warning)
+    if other.derating_provisional and not binding.derating_provisional:
+        binding = replace(binding, derating_provisional=True)
     return binding, combined_interval, used_scale
 
 
@@ -2404,6 +2406,15 @@ class SafetyCalculator:
             return_phase_width_us=self.p.return_phase_width_us,
             electrode=self.e,
         )
+        ww_pw_us = (
+            min(self.p.pulse_width_us, self.p.return_phase_width_us)
+            if (
+                not self.p.is_charge_balanced
+                and self.p.recovered_fraction > 1.0
+                and self.p.return_phase_width_us > 0.0
+            )
+            else self.p.pulse_width_us
+        )
         ww_result = ww_mod.evaluate(
             self.material,
             self.charge_density,
@@ -2412,7 +2423,7 @@ class SafetyCalculator:
             capacitance_uF_cm2=self.capacitance_uF_cm2,
             anodic_first_for_capacitance=self.p.anodic_first,
             medium=self.medium,
-            pulse_width_us=self.p.pulse_width_us,
+            pulse_width_us=ww_pw_us,
             # The three facts the DC-drift clause needs, and the only three: the offset,
             # the area it charges and how long it is applied for. Zero whenever Charge
             # balance calls the waveform balanced, so the two checks read one test and

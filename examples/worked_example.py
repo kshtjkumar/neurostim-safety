@@ -65,7 +65,7 @@ def main(output_dir: Path) -> int:
     # printed in place of a number rather than beside one (ledger 84, 89).
     limit_uA = assessment.limiting_current_uA
     binding = (
-        f"none -- {assessment.unsafe_at_any_amplitude_note()}"
+        f"none -- {assessment.no_safe_amplitude_note()}"
         if limit_uA is None
         else f"{format_limit(limit_uA)} uA"
     )
